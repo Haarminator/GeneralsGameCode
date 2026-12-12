@@ -448,6 +448,19 @@ public:
 	Bool isTurretEnabled( WhichTurretType tur ) const;
 	Bool isTurretInNaturalPosition(WhichTurretType tur) const;
 
+	// Direct (WASD) control of a single vehicle, driven by MSG_DIRECT_CONTROL.
+	enum
+	{
+		DIRECT_CONTROL_ACTIVE		= 0x01,
+		DIRECT_CONTROL_FORWARD	= 0x02,
+		DIRECT_CONTROL_BACK			= 0x04,
+		DIRECT_CONTROL_LEFT			= 0x08,
+		DIRECT_CONTROL_RIGHT		= 0x10,
+		DIRECT_CONTROL_FIRE			= 0x20
+	};
+	void setDirectControl(Int flags, const Coord3D* aimPos);
+	Bool isUnderDirectControl() const { return m_directControlActive; }
+
 	// "Planning Mode" -----------------------------------------------------------------------------------
 	Bool queueWaypoint( const Coord3D *pos );				///< add waypoint to end of move list. return true if success, false if queue was full and those the waypoint not added
 	void clearWaypointQueue();								///< reset the waypoint queue to empty
@@ -802,6 +815,12 @@ private:
 	Bool				m_allowedToChase;						///< Allowed to pursue targets.
 	Bool				m_isInUpdate;								///< If true, we are inside our update method.
 	Bool				m_fixLocoInPostProcess;
+
+	UpdateSleepTime doDirectControl();
+	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
+	Int					m_directControlFlags;
+	Coord3D			m_directControlAim;
+	Bool				m_directControlTurretWasEnabled[MAX_TURRETS];
 };
 
 //------------------------------------------------------------------------------------------------------------
