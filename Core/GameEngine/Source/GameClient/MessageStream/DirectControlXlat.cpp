@@ -21,6 +21,13 @@
 #include "GameClient/Drawable.h"
 #include "GameClient/GameFont.h"
 #include "GameClient/GlobalLanguage.h"
+#include "GameClient/GameWindow.h"
+#include "GameClient/GameWindowManager.h"
+#include "GameClient/GUICallbacks.h"
+#include "Common/GlobalData.h"
+#include "Common/NameKeyGenerator.h"
+#include "GameLogic/Module/ContainModule.h"
+#include "GameLogic/Module/BodyModule.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/KeyDefs.h"
 #include "GameClient/Mouse.h"
@@ -32,6 +39,160 @@
 #include "GameLogic/Weapon.h"
 
 DirectControlTranslator *TheDirectControl = nullptr;
+
+//=================================================================================================
+// Settings (DirectControl.ini)
+//=================================================================================================
+
+void DirectControlSettings::setDefaults()
+{
+	directControlExtraHeight = 1.10f;
+	chasePitchDeg = 18.0f;
+	chaseHeight = 0.45f;
+	chaseLead = 60.0f;
+	chaseTurnRate = 0.12f;
+	hideControlBar = TRUE;
+
+	showRangeRings = TRUE;
+	showWeaponList = FALSE;
+	crosshairSize = 14;
+	arcRadius = 46;
+	arcSpanDeg = 100.0f;
+	arcThickness = 6;
+	smallArcSpanDeg = 60.0f;
+	smallArcThickness = 3;
+	arcGap = 5;
+	arcBackAlpha = 90;
+}
+
+static const char *s_defaultSettingsText =
+	"; Direct (WASD) control settings.\n"
+	"; This file is re-read every time you enter direct control (` key),\n"
+	"; so you can tweak a value, leave with `, enter again and see the result.\n"
+	"; Delete the file to get the defaults back.\n"
+	"\n"
+	"; ---- camera ----\n"
+	"DirectControlExtraHeight = 1.10   ; max zoom-out height while driving (x normal max)\n"
+	"HideControlBar           = 1      ; hide the bottom panel while driving (like F9)\n"
+	"ChaseCameraPitch         = 18     ; V camera: degrees above horizon (lower = over the shoulder)\n"
+	"ChaseCameraHeight        = 0.45   ; V camera: share of the max zoom height\n"
+	"ChaseCameraLead          = 60     ; V camera: look this far ahead of the vehicle\n"
+	"ChaseCameraTurnRate      = 0.12   ; V camera: how fast it swings behind the hull (0..1 per frame)\n"
+	"\n"
+	"; ---- HUD ----\n"
+	"ShowRangeRings           = 1      ; white = max range, red = min range\n"
+	"ShowWeaponList           = 0      ; old bars with weapon names above the bottom of the screen\n"
+	"CrosshairSize            = 14     ; crosshair radius, pixels\n"
+	"ArcRadius                = 46     ; health / reload arcs: distance from the crosshair, pixels\n"
+	"ArcSpan                  = 100    ; length of the big arcs, degrees\n"
+	"ArcThickness             = 6      ; thickness of the big arcs, pixels\n"
+	"SmallArcSpan             = 60     ; length of the 2nd/3rd weapon arcs, degrees\n"
+	"SmallArcThickness        = 3      ; thickness of the 2nd/3rd weapon arcs, pixels\n"
+	"ArcGap                   = 5      ; gap between neighbouring arcs, pixels\n"
+	"ArcBackgroundAlpha       = 90     ; 0..255, the 'empty' part of the arcs\n";
+
+static void trimInPlace(char *&b, char *&e)
+{
+	while (b < e && (*b == ' ' || *b == '\t')) ++b;
+	while (e > b && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) --e;
+}
+
+void DirectControlTranslator::loadSettings()
+{
+	m_settings.setDefaults();
+	if (TheGlobalData == nullptr)
+		return;
+
+	AsciiString path = TheGlobalData->getPath_UserData();
+	path.concat("DirectControl.ini");
+
+	FILE *fp = fopen(path.str(), "r");
+	if (fp == nullptr)
+	{
+		// first run: write the defaults so there is something to edit
+		FILE *out = fopen(path.str(), "w");
+		if (out)
+		{
+			fputs(s_defaultSettingsText, out);
+			fclose(out);
+		}
+		return;
+	}
+
+	char line[512];
+	while (fgets(line, sizeof(line), fp))
+	{
+		char *c = strchr(line, ';');
+		if (c) *c = 0;
+		c = strchr(line, '#');
+		if (c) *c = 0;
+		char *eq = strchr(line, '=');
+		if (eq == nullptr)
+			continue;
+		char *kb = line, *ke = eq;
+		char *vb = eq + 1, *ve = eq + 1 + strlen(eq + 1);
+		trimInPlace(kb, ke);
+		trimInPlace(vb, ve);
+		if (kb == ke || vb == ve)
+			continue;
+		*ke = 0;
+		*ve = 0;
+		Real v = (Real)atof(vb);
+		Int iv = (Int)(v + (v >= 0 ? 0.5f : -0.5f));
+
+		if      (!stricmp(kb, "DirectControlExtraHeight"))	m_settings.directControlExtraHeight = v;
+		else if (!stricmp(kb, "HideControlBar"))						m_settings.hideControlBar = (iv != 0);
+		else if (!stricmp(kb, "ChaseCameraPitch"))					m_settings.chasePitchDeg = v;
+		else if (!stricmp(kb, "ChaseCameraHeight"))					m_settings.chaseHeight = v;
+		else if (!stricmp(kb, "ChaseCameraLead"))						m_settings.chaseLead = v;
+		else if (!stricmp(kb, "ChaseCameraTurnRate"))				m_settings.chaseTurnRate = v;
+		else if (!stricmp(kb, "ShowRangeRings"))						m_settings.showRangeRings = (iv != 0);
+		else if (!stricmp(kb, "ShowWeaponList"))						m_settings.showWeaponList = (iv != 0);
+		else if (!stricmp(kb, "CrosshairSize"))							m_settings.crosshairSize = iv;
+		else if (!stricmp(kb, "ArcRadius"))									m_settings.arcRadius = iv;
+		else if (!stricmp(kb, "ArcSpan"))										m_settings.arcSpanDeg = v;
+		else if (!stricmp(kb, "ArcThickness"))							m_settings.arcThickness = iv;
+		else if (!stricmp(kb, "SmallArcSpan"))							m_settings.smallArcSpanDeg = v;
+		else if (!stricmp(kb, "SmallArcThickness"))					m_settings.smallArcThickness = iv;
+		else if (!stricmp(kb, "ArcGap"))										m_settings.arcGap = iv;
+		else if (!stricmp(kb, "ArcBackgroundAlpha"))				m_settings.arcBackAlpha = iv;
+	}
+	fclose(fp);
+
+	// keep things sane
+	if (m_settings.directControlExtraHeight < 0.5f) m_settings.directControlExtraHeight = 0.5f;
+	if (m_settings.chaseTurnRate <= 0.0f || m_settings.chaseTurnRate > 1.0f) m_settings.chaseTurnRate = 0.12f;
+	if (m_settings.chaseHeight <= 0.05f) m_settings.chaseHeight = 0.05f;
+	if (m_settings.arcBackAlpha < 0) m_settings.arcBackAlpha = 0;
+	if (m_settings.arcBackAlpha > 255) m_settings.arcBackAlpha = 255;
+}
+
+//-------------------------------------------------------------------------------------------------
+void DirectControlTranslator::setControlBarHidden(Bool hide)
+{
+#if RTS_ZEROHOUR
+	if (TheWindowManager == nullptr || TheNameKeyGenerator == nullptr)
+		return;
+	if (hide)
+	{
+		Int id = (Int)TheNameKeyGenerator->nameToKey("ControlBar.wnd:ControlBarParent");
+		GameWindow *window = TheWindowManager->winGetWindowFromId(nullptr, id);
+		m_controlBarWasHidden = window ? window->winIsHidden() : TRUE;
+		if (!m_controlBarWasHidden)
+		{
+			HideControlBar();
+			m_controlBarHiddenByUs = TRUE;
+		}
+	}
+	else if (m_controlBarHiddenByUs)
+	{
+		ShowControlBar();
+		m_controlBarHiddenByUs = FALSE;
+	}
+#else
+	(void)hide;
+#endif
+}
 
 //-------------------------------------------------------------------------------------------------
 DirectControlTranslator::DirectControlTranslator()
@@ -57,6 +218,9 @@ DirectControlTranslator::DirectControlTranslator()
 	m_savedMaxCameraHeight = 0.0f;
 	m_savedCameraHeight = 0.0f;
 	m_capsDown = FALSE;
+	m_controlBarWasHidden = FALSE;
+	m_controlBarHiddenByUs = FALSE;
+	m_settings.setDefaults();
 	m_chaseCam = FALSE;
 	m_chaseSavedAngle = 0.0f;
 	m_chaseSavedPitch = 0.0f;
@@ -182,8 +346,8 @@ void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 		if (m_chaseCam)
 		{
 			// swing around behind the hull (same convention the engine uses to follow aircraft)
-			const Real CHASE_TURN_RATE = 0.12f;	// fraction of the remaining turn per frame
-			const Real CHASE_LEAD = 60.0f;			// look a bit ahead so the vehicle sits low in the frame
+			const Real CHASE_TURN_RATE = m_settings.chaseTurnRate;	// fraction of the remaining turn per frame
+			const Real CHASE_LEAD = m_settings.chaseLead;					// look a bit ahead so the vehicle sits low in the frame
 			Real ideal = heading - WWMATH_HALF_PI;
 			Real diff = WWMath::Normalize_Angle( ideal - TheTacticalView->getAngle() );
 			TheTacticalView->setAngle( TheTacticalView->getAngle() + diff * CHASE_TURN_RATE );
@@ -211,8 +375,8 @@ void DirectControlTranslator::setChaseCamera(Bool on, Object *obj)
 
 	if (on)
 	{
-		const Real CHASE_PITCH_DEG = 18.0f;		// lower = more "over the shoulder"
-		const Real CHASE_HEIGHT_SCALE = 0.45f;	// share of the max zoom-out height
+		const Real CHASE_PITCH_DEG = m_settings.chasePitchDeg;		// lower = more "over the shoulder"
+		const Real CHASE_HEIGHT_SCALE = m_settings.chaseHeight;	// share of the max zoom-out height
 		m_chaseSavedAngle = TheTacticalView->getAngle();
 		m_chaseSavedPitch = TheTacticalView->getPitch();
 		m_chaseSavedHeight = TheTacticalView->getHeightAboveGround();
@@ -270,6 +434,7 @@ void DirectControlTranslator::tryEnter()
 		return;
 	}
 
+	loadSettings();
 	m_active = TRUE;
 	m_objectID = obj->getID();
 #if RTS_ZEROHOUR
@@ -291,11 +456,14 @@ void DirectControlTranslator::tryEnter()
 		// 10% more height than the (already raised) max zoom, so long range guns (Inferno...) can see their targets
 		m_savedMaxCameraHeight = TheTacticalView->getMaxHeightAboveGround();
 		m_savedCameraHeight = TheTacticalView->getHeightAboveGround();
-		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight * 1.10f );
-		TheTacticalView->setHeightAboveGround( m_savedMaxCameraHeight * 1.10f );
+		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight * m_settings.directControlExtraHeight );
+		TheTacticalView->setHeightAboveGround( m_savedMaxCameraHeight * m_settings.directControlExtraHeight );
 		Coord3D p = *obj->getPosition();
 		TheTacticalView->lookAt( &p );
 	}
+
+	if (m_settings.hideControlBar)
+		setControlBarHidden( TRUE );
 
 	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, V camera, ` to exit.") );
 	sendState(TRUE);
@@ -320,6 +488,7 @@ void DirectControlTranslator::leave(Bool vehicleLost)
 	m_targetID = INVALID_ID;
 
 	setChaseCamera(FALSE, nullptr);
+	setControlBarHidden(FALSE);
 	if (TheTacticalView && m_savedMaxCameraHeight > 0.0f)
 	{
 		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight );
@@ -555,6 +724,105 @@ void DirectControlTranslator::drawText(Int index, const UnicodeString &text, Int
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Thick arc around (cx,cy). Angles in degrees, screen space (0 = right, 90 = down).
+		The filled part grows from the bottom end of the arc towards the top. */
+void DirectControlTranslator::drawArc(Int cx, Int cy, Int radius, Real centerDeg, Real spanDeg, Real fill, Bool fillFromBottom,
+                                      Int thickness, UnsignedInt color, UnsignedInt backColor)
+{
+	if (fill < 0.0f) fill = 0.0f;
+	if (fill > 1.0f) fill = 1.0f;
+
+	// bottom end of the arc: the end with the larger screen y
+	Real a0 = DEG_TO_RADF(centerDeg - spanDeg * 0.5f);
+	Real a1 = DEG_TO_RADF(centerDeg + spanDeg * 0.5f);
+	if (Sin(a0) < Sin(a1))
+	{
+		Real t = a0; a0 = a1; a1 = t;	// a0 = bottom, a1 = top
+	}
+	if (!fillFromBottom)
+	{
+		Real t = a0; a0 = a1; a1 = t;
+	}
+
+	const Int SEG = 24;
+	Int i;
+	for (i = 0; i < SEG; ++i)
+	{
+		Real f0 = (Real)i / SEG, f1 = (Real)(i + 1) / SEG;
+		Real b0 = a0 + (a1 - a0) * f0;
+		Real b1 = a0 + (a1 - a0) * f1;
+		UnsignedInt col = (f1 <= fill + 0.0001f) ? color : backColor;
+		TheDisplay->drawLine( cx + (Int)(Cos(b0) * radius), cy + (Int)(Sin(b0) * radius),
+		                      cx + (Int)(Cos(b1) * radius), cy + (Int)(Sin(b1) * radius), (Real)thickness, col );
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+static Bool isDummyWeapon(const Weapon *w)
+{
+	// e.g. GattlingBuildingGunAirDummy: lets the Overlord "aim" at aircraft for its gattling, does no damage
+	const char *name = w->getName().str();
+	for (const char *p = name; *p; ++p)
+		if (!strnicmp(p, "dummy", 5))
+			return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** The weapons that fire when we press LMB: our own (minus dummies), then the gun platform riding on us. */
+Int DirectControlTranslator::collectWeapons(Object *obj, Weapon **weapons, Object **owners, Int maxCount)
+{
+	Int n = 0;
+	Int slot;
+	for (slot = 0; slot < WEAPONSLOT_COUNT && n < maxCount; ++slot)
+	{
+		Weapon *w = obj->getWeaponInWeaponSlot( (WeaponSlotType)slot );
+		if (w && !isDummyWeapon(w))
+		{
+			weapons[n] = w;
+			owners[n] = obj;
+			++n;
+		}
+	}
+
+#if RTS_ZEROHOUR
+	ContainModuleInterface *contain = obj->getContain();
+	const Object *rider = contain ? contain->friend_getRider() : nullptr;
+	if (rider && !rider->isEffectivelyDead() && rider->isKindOf( KINDOF_PORTABLE_STRUCTURE ))
+	{
+		Object *r = const_cast<Object*>(rider);
+		for (slot = 0; slot < WEAPONSLOT_COUNT && n < maxCount; ++slot)
+		{
+			Weapon *w = r->getWeaponInWeaponSlot( (WeaponSlotType)slot );
+			if (w && !isDummyWeapon(w))
+			{
+				weapons[n] = w;
+				owners[n] = r;
+				++n;
+			}
+		}
+	}
+#endif
+	return n;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** 0..1 how far the reload of this weapon has come (1 = ready). Total reload time is learned
+		on the client: whenever the remaining time jumps up, a new reload has started. */
+Real DirectControlTranslator::reloadFill(Int index, Weapon *w, UnsignedInt now)
+{
+	Bool ready = (w->getStatus() == READY_TO_FIRE);
+	UnsignedInt next = w->getPossibleNextShotFrame();
+	UnsignedInt remain = (!ready && next > now) ? next - now : 0;
+	if (remain > m_reloadLastRemain[index])
+		m_reloadTotal[index] = remain;
+	m_reloadLastRemain[index] = remain;
+	if (ready || remain == 0 || m_reloadTotal[index] == 0)
+		return ready ? 1.0f : 0.0f;
+	return 1.0f - (Real)remain / (Real)m_reloadTotal[index];
+}
+
+//-------------------------------------------------------------------------------------------------
 void DirectControlTranslator::drawHUD()
 {
 	if (!m_active || TheDisplay == nullptr || TheTacticalView == nullptr || TheGameLogic == nullptr)
@@ -584,41 +852,42 @@ void DirectControlTranslator::drawHUD()
 	const UnsignedInt GREEN  = GameMakeColor( 70, 255,  70, 230);
 	const UnsignedInt YELLOW = GameMakeColor(255, 210,  40, 230);
 	const UnsignedInt REDX   = GameMakeColor(255,  60,  60, 230);
+	const UnsignedInt BACK   = GameMakeColor(  0,   0,   0, m_settings.arcBackAlpha);
 
-	Bool anyInRange = FALSE, anyReady = FALSE, allTooClose = TRUE, anyWeapon = FALSE;
+	Weapon *weapons[MAX_SLOTS];
+	Object *owners[MAX_SLOTS];
+	Int count = collectWeapons(obj, weapons, owners, MAX_SLOTS);
+
+	Bool anyInRange = FALSE, anyReady = FALSE, allTooClose = TRUE;
 	Real lastMax = -1.0f, lastMin = -1.0f;
 	UnsignedInt now = TheGameLogic->getFrame();
+	Real fills[MAX_SLOTS];
+	Bool readies[MAX_SLOTS];
 
-	Int slot;
-	Int barRow = 0;
-	const Int BAR_W = 180, BAR_H = 8, ROW_H = 22;
-	Int screenW = (Int)TheDisplay->getWidth();
-	Int screenH = (Int)TheDisplay->getHeight();
-	Int barX = screenW / 2 - BAR_W / 2;
-	Int barY0 = (Int)(screenH * 0.70f) - WEAPONSLOT_COUNT * ROW_H;
-
-	for (slot = 0; slot < WEAPONSLOT_COUNT && slot < MAX_SLOTS; ++slot)
+	Int k;
+	for (k = 0; k < count; ++k)
 	{
-		Weapon *w = obj->getWeaponInWeaponSlot( (WeaponSlotType)slot );
-		if (w == nullptr)
-			continue;
-		anyWeapon = TRUE;
+		Weapon *w = weapons[k];
+		Object *owner = owners[k];
 
 		// ---- range rings (skip duplicates, e.g. two identical guns)
-		Real maxR = w->getAttackRange( obj );
+		Real maxR = w->getAttackRange( owner );
 		Real minR = w->getTemplate()->getMinimumAttackRange();
-		if (maxR != lastMax)
-			drawRing( *pos, maxR, WHITE );
-		if (minR > 0.0f && minR != lastMin)
-			drawRing( *pos, minR, RED );
+		if (m_settings.showRangeRings)
+		{
+			if (maxR != lastMax)
+				drawRing( *pos, maxR, WHITE );
+			if (minR > 0.0f && minR != lastMin)
+				drawRing( *pos, minR, RED );
+		}
 		lastMax = maxR;
 		lastMin = minR;
 
 		// ---- crosshair state
-		Bool canHitTarget = target && w->estimateWeaponDamage( obj, target ) > 0.0f;
+		Bool canHitTarget = target && w->estimateWeaponDamage( owner, target ) > 0.0f;
 		Bool inRange;
 		if (canHitTarget)
-			inRange = w->isWithinAttackRange( obj, target );
+			inRange = w->isWithinAttackRange( owner, target );
 		else
 			inRange = (w->getAntiMask() & WEAPON_ANTI_GROUND) != 0 && dist >= minR && dist <= maxR;
 		Bool ready = (w->getStatus() == READY_TO_FIRE);
@@ -626,37 +895,14 @@ void DirectControlTranslator::drawHUD()
 		if (inRange && ready) anyReady = TRUE;
 		if (dist >= minR) allTooClose = FALSE;
 
-		// ---- reload bar
-		UnsignedInt next = w->getPossibleNextShotFrame();
-		UnsignedInt remain = (!ready && next > now) ? next - now : 0;
-		if (remain > m_reloadLastRemain[slot])
-			m_reloadTotal[slot] = remain;	// a new reload just started
-		m_reloadLastRemain[slot] = remain;
-		Real fill = 1.0f;
-		if (remain > 0 && m_reloadTotal[slot] > 0)
-			fill = 1.0f - (Real)remain / (Real)m_reloadTotal[slot];
-
-		Int y = barY0 + barRow * ROW_H;
-		TheDisplay->drawFillRect( barX - 1, y - 1, BAR_W + 2, BAR_H + 2, GameMakeColor(0, 0, 0, 160) );
-		TheDisplay->drawFillRect( barX, y, (Int)(BAR_W * fill), BAR_H, ready ? GREEN : YELLOW );
-		TheDisplay->drawOpenRect( barX - 1, y - 1, BAR_W + 2, BAR_H + 2, 1.0f, WHITE );
-
-		UnicodeString label;
-		label.translate( w->getName() );
-		if (w->getClipSize() > 0)
-		{
-			UnicodeString ammo;
-			ammo.format( L"  %d/%d", (Int)w->getRemainingAmmo(), w->getClipSize() );
-			label.concat( ammo );
-		}
-		drawText( barRow, label, barX + BAR_W + 8, y - 4, WHITE, FALSE );
-		++barRow;
+		fills[k] = reloadFill( k, w, now );
+		readies[k] = ready;
 	}
 
 	// ---- crosshair at the cursor
-	UnsignedInt col = !anyWeapon ? WHITE : (anyReady ? GREEN : (anyInRange ? YELLOW : REDX));
+	UnsignedInt col = (count == 0) ? WHITE : (anyReady ? GREEN : (anyInRange ? YELLOW : REDX));
 	Int cx = m_mousePos.x, cy = m_mousePos.y;
-	const Int R = 14;
+	const Int R = m_settings.crosshairSize;
 	const Int SEG = 16;
 	Int i;
 	for (i = 0; i < SEG; ++i)
@@ -684,7 +930,63 @@ void DirectControlTranslator::drawHUD()
 		TheDisplay->drawLine( cx + B, cy + B, cx + B, cy + B - L, 2.0f, WHITE );
 	}
 
-	if (anyWeapon && !anyInRange)
+	// ---- left arc: health
+	BodyModuleInterface *body = obj->getBodyModule();
+	if (body && body->getMaxHealth() > 0.0f)
+	{
+		Real hp = body->getHealth() / body->getMaxHealth();
+		if (hp < 0.0f) hp = 0.0f;
+		if (hp > 1.0f) hp = 1.0f;
+		Int r, g;
+		if (hp > 0.5f) { r = (Int)(255 * (1.0f - hp) * 2.0f); g = 230; }
+		else           { r = 255; g = (Int)(230 * hp * 2.0f); }
+		drawArc( cx, cy, m_settings.arcRadius, 180.0f, m_settings.arcSpanDeg, hp, TRUE,
+		         m_settings.arcThickness, GameMakeColor(r, g, 40, 230), BACK );
+	}
+
+	// ---- right arcs: main weapon big, the rest small, further out
+	Int textIdx = 0;
+	for (k = 0; k < count; ++k)
+	{
+		Bool big = (k == 0);
+		Int radius = big ? m_settings.arcRadius
+		                 : m_settings.arcRadius + m_settings.arcThickness / 2 + m_settings.arcGap
+		                   + (k - 1) * (m_settings.smallArcThickness + m_settings.arcGap) + m_settings.smallArcThickness / 2;
+		Real span = big ? m_settings.arcSpanDeg : m_settings.smallArcSpanDeg;
+		Int thick = big ? m_settings.arcThickness : m_settings.smallArcThickness;
+		drawArc( cx, cy, radius, 0.0f, span, fills[k], TRUE, thick, readies[k] ? GREEN : YELLOW, BACK );
+
+		// clip counter for the main gun, right under the arc's bottom end
+		if (big && weapons[k]->getClipSize() > 1 && textIdx < MAX_TEXTS)
+		{
+			UnicodeString ammo;
+			ammo.format( L"%d/%d", (Int)weapons[k]->getRemainingAmmo(), weapons[k]->getClipSize() );
+			Real a = DEG_TO_RADF(span * 0.5f);
+			drawText( textIdx++, ammo, cx + (Int)(Cos(a) * radius), cy + (Int)(Sin(a) * radius) + 4, WHITE, TRUE );
+		}
+	}
+
+	// ---- optional: old bars with weapon names
+	if (m_settings.showWeaponList)
+	{
+		const Int BAR_W = 180, BAR_H = 8, ROW_H = 22;
+		Int screenW = (Int)TheDisplay->getWidth();
+		Int screenH = (Int)TheDisplay->getHeight();
+		Int barX = screenW / 2 - BAR_W / 2;
+		Int barY0 = (Int)(screenH * 0.85f) - count * ROW_H;
+		for (k = 0; k < count && textIdx < MAX_TEXTS - 1; ++k)
+		{
+			Int y = barY0 + k * ROW_H;
+			TheDisplay->drawFillRect( barX - 1, y - 1, BAR_W + 2, BAR_H + 2, GameMakeColor(0, 0, 0, 160) );
+			TheDisplay->drawFillRect( barX, y, (Int)(BAR_W * fills[k]), BAR_H, readies[k] ? GREEN : YELLOW );
+			TheDisplay->drawOpenRect( barX - 1, y - 1, BAR_W + 2, BAR_H + 2, 1.0f, WHITE );
+			UnicodeString label;
+			label.translate( weapons[k]->getName() );
+			drawText( textIdx++, label, barX + BAR_W + 8, y - 4, WHITE, FALSE );
+		}
+	}
+
+	if (count > 0 && !anyInRange)
 		drawText( MAX_TEXTS - 1, allTooClose ? UnicodeString(L"TOO CLOSE") : UnicodeString(L"OUT OF RANGE"),
-		          cx, cy + R + 10, REDX, TRUE );
+		          cx, cy + m_settings.arcRadius + 14, REDX, TRUE );
 }

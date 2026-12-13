@@ -22,6 +22,33 @@
 
 class DisplayString;
 class Object;
+class Weapon;
+
+/// Tunables, read from DirectControl.ini in the user data folder every time direct control starts.
+struct DirectControlSettings
+{
+	// camera
+	Real directControlExtraHeight;	///< max zoom height multiplier while driving
+	Real chasePitchDeg;
+	Real chaseHeight;								///< share of the max zoom height
+	Real chaseLead;									///< look this far ahead of the vehicle
+	Real chaseTurnRate;							///< share of the remaining turn per frame
+	Bool hideControlBar;
+
+	// HUD
+	Bool showRangeRings;
+	Bool showWeaponList;						///< old style bars with weapon names
+	Int  crosshairSize;
+	Int  arcRadius;
+	Real arcSpanDeg;
+	Int  arcThickness;
+	Real smallArcSpanDeg;
+	Int  smallArcThickness;
+	Int  arcGap;										///< gap between the big and the small arcs
+	Int  arcBackAlpha;
+
+	void setDefaults();
+};
 
 enum DirectControlFlags
 {
@@ -44,7 +71,7 @@ public:
 	void drawHUD();		///< called from InGameUI::postDraw
 
 private:
-	enum { MAX_SLOTS = 3, MAX_TEXTS = 6 };
+	enum { MAX_SLOTS = 6, MAX_TEXTS = 12 };
 
 	void tryEnter();
 	void leave(Bool vehicleLost);
@@ -56,6 +83,12 @@ private:
 	void setChaseCamera(Bool on, Object *obj);
 	void drawRing(const Coord3D &center, Real radius, UnsignedInt color);
 	void drawText(Int index, const UnicodeString &text, Int x, Int y, UnsignedInt color, Bool centered);
+	void drawArc(Int cx, Int cy, Int radius, Real centerDeg, Real spanDeg, Real fill, Bool fillFromBottom,
+	             Int thickness, UnsignedInt color, UnsignedInt backColor);
+	Int  collectWeapons(Object *obj, Weapon **weapons, Object **owners, Int maxCount);
+	Real reloadFill(Int index, Weapon *w, UnsignedInt now);
+	void loadSettings();
+	void setControlBarHidden(Bool hide);
 
 	Bool			m_active;
 	ObjectID	m_objectID;
@@ -83,6 +116,10 @@ private:
 	Real			m_chaseSavedAngle;
 	Real			m_chaseSavedPitch;
 	Real			m_chaseSavedHeight;
+
+	DirectControlSettings m_settings;
+	Bool			m_controlBarWasHidden;
+	Bool			m_controlBarHiddenByUs;
 
 	Bool			m_capsDown;	///< Caps Lock held (Caps+1 = instant & free build for testing)
 };
