@@ -9,13 +9,17 @@
 */
 
 // Press ` (the key under Esc) with a single vehicle selected to drive it yourself:
-// W/S - forward / brake (reverse if the vehicle can), A/D - turn,
-// mouse - aim the turret, hold left mouse button - fire. Press ` again (or Esc) to leave.
+// W/S - forward / brake (reverse if the vehicle can), A/D - turn (turret vehicles),
+// turretless vehicles turn their hull towards the mouse,
+// mouse - aim, hold left mouse button - fire every loaded weapon. Press ` again (or Esc) to leave.
 
 #pragma once
 
 #include "Common/MessageStream.h"
 #include "Common/GameType.h"
+
+class DisplayString;
+class Object;
 
 enum DirectControlFlags
 {
@@ -35,13 +39,19 @@ public:
 	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override;
 
 	Bool isActive() const { return m_active; }
+	void drawHUD();		///< called from InGameUI::postDraw
 
 private:
+	enum { MAX_SLOTS = 3, MAX_TEXTS = 6 };
+
 	void tryEnter();
-	void leave();
+	void leave(Bool vehicleLost);
 	void sendState(Bool force);
 	Int buildFlags() const;
 	void updateAim();
+	void keepCameraAndSelection(Object *obj);
+	void drawRing(const Coord3D &center, Real radius, UnsignedInt color);
+	void drawText(Int index, const UnicodeString &text, Int x, Int y, UnsignedInt color, Bool centered);
 
 	Bool			m_active;
 	ObjectID	m_objectID;
@@ -49,8 +59,24 @@ private:
 	ICoord2D	m_mousePos;
 	Coord3D		m_aim;
 	ObjectID	m_targetID;
-	ObjectID	m_lastSentTargetID;
 	Int				m_lastSentFlags;
 	Coord3D		m_lastSentAim;
+	ObjectID	m_lastSentTargetID;
 	UnsignedInt	m_lastSentFrame;
+
+	// reload bar bookkeeping (client side only)
+	UnsignedInt	m_reloadTotal[MAX_SLOTS];
+	UnsignedInt	m_reloadLastRemain[MAX_SLOTS];
+
+	DisplayString *m_texts[MAX_TEXTS];
 };
+
+/// Runs right after the MetaEventTranslator: eats hotkeys that would change the selection
+/// or yank the camera away while we are driving.
+class DirectControlMetaFilter : public GameMessageTranslator
+{
+public:
+	virtual GameMessageDisposition translateGameMessage(const GameMessage *msg) override;
+};
+
+extern DirectControlTranslator *TheDirectControl;

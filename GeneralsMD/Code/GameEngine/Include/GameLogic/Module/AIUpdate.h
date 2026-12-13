@@ -634,6 +634,12 @@ protected:
 	Real calculateMaxBlockedSpeed(Object *other) const;
 
 	virtual UpdateSleepTime doLocomotor();	// virtual so subclasses can override
+	/// deploy-style units (Nuke Cannon...) must pack before driving and unpack before firing
+	virtual void directControlDeployCheck(Bool wantMove, Bool wantFire, Bool *canMove, Bool *canFire, Bool *canAimTurret)
+	{
+		(void)wantMove; (void)wantFire;
+		*canMove = TRUE; *canFire = TRUE; *canAimTurret = TRUE;
+	}
 	void chooseGoodLocomotorFromCurrentSet();
 
 	void setLastCommandSource( CommandSourceType source );
@@ -817,10 +823,13 @@ private:
 	Bool				m_fixLocoInPostProcess;
 
 	UpdateSleepTime doDirectControl();
+	void directControlRiders(Object *target);
+	Bool directControlCanDrive(Real dirAngle) const;
 	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
 	Int					m_directControlFlags;
 	Coord3D			m_directControlAim;
 	ObjectID		m_directControlTargetID;
+	ObjectID		m_directControlRiderTargetID;
 	Bool				m_directControlTurretWasEnabled[MAX_TURRETS];
 };
 
