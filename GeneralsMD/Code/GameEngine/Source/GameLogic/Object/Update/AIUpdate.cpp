@@ -288,6 +288,7 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_directControlActive = FALSE;
 	m_directControlFlags = 0;
 	m_directControlAim.zero();
+	m_directControlTargetID = INVALID_ID;
 	for (i = 0; i < MAX_TURRETS; i++)
 		m_directControlTurretWasEnabled[i] = TRUE;
 
@@ -1188,7 +1189,7 @@ UpdateSleepTime AIUpdateInterface::update()
  * Direct (WASD) control. Called from GameLogicDispatch when a MSG_DIRECT_CONTROL arrives.
  * While active, the regular AI state machine is bypassed and the unit is driven by the player.
  */
-void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos)
+void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos, ObjectID targetID)
 {
 	Object *obj = getObject();
 	Bool active = (flags & DIRECT_CONTROL_ACTIVE) != 0;
@@ -1228,6 +1229,7 @@ void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos)
 	m_directControlFlags = active ? flags : 0;
 	if (aimPos)
 		m_directControlAim = *aimPos;
+	m_directControlTargetID = active ? targetID : INVALID_ID;
 
 	setWakeFrame(obj, UPDATE_SLEEP_NONE);
 }
@@ -1246,6 +1248,15 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 		if (loco)
 		{
 			loco->setPhysicsOptions(obj);
+
+			// Normal movement gets its bridge layer from the path. We have no path, so pick the layer
+			// (ground or a bridge deck) closest to where we are, otherwise bridges act like a wall.
+			if (isDoingGroundMovement())
+			{
+				PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination(obj->getPosition());
+				if (layer != obj->getLayer())
+					TheAI->pathfinder()->updateLayer(obj, layer);
+			}
 
 			Int throttle = ((flags & DIRECT_CONTROL_FORWARD) ? 1 : 0) - ((flags & DIRECT_CONTROL_BACK) ? 1 : 0);
 			Int steer    = ((flags & DIRECT_CONTROL_LEFT) ? 1 : 0)    - ((flags & DIRECT_CONTROL_RIGHT) ? 1 : 0);
@@ -1293,15 +1304,60 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 		}
 	}
 
+	// ---------------- target ----------------
+	// If the cursor is over a unit, lock onto it so direct-hit weapons (gattling, rifles...) actually
+	// hit it, instead of shooting the ground under it.
+	Object *target = nullptr;
+	if (m_directControlTargetID != INVALID_ID)
+	{
+		target = TheGameLogic->findObjectByID(m_directControlTargetID);
+		if (target && (target == obj || target->isEffectivelyDead()))
+			target = nullptr;
+	}
+	if (target)
+		obj->chooseBestWeaponForTarget(target, PREFER_MOST_DAMAGE, CMD_FROM_PLAYER);
+
+	Coord3D aimPos = target ? *target->getPosition() : m_directControlAim;
+
 	// ---------------- turret / aiming ----------------
-	const Real relAngle = ThePartitionManager->getRelativeAngle2D(obj, &m_directControlAim);
+	const Real relAngle = ThePartitionManager->getRelativeAngle2D(obj, &aimPos);
 	Bool aligned = FALSE;
 	WhichTurretType tur = getWhichTurretForCurWeapon();
 	if (tur != TURRET_INVALID && m_turretAI[tur])
 	{
-		m_turretAI[tur]->friend_turnTowardsAngle(relAngle, 1.0f, 0.035f);
-		Real diff = normalizeAngle(relAngle - m_turretAI[tur]->getTurretAngle());
+		TurretAI *turret = m_turretAI[tur];
+		turret->friend_turnTowardsAngle(relAngle, 1.0f, 0.035f);
+		Real diff = normalizeAngle(relAngle - turret->getTurretAngle());
 		aligned = WWMath::Fabs(diff) < 0.1f;
+
+		// pitch, same rules as TurretAIAimTurretState
+		if (turret->isAllowsPitch())
+		{
+			Real desiredPitch;
+			if (turret->getFirePitch() > 0)
+			{
+				desiredPitch = turret->getFirePitch();
+			}
+			else
+			{
+				Coord3D v;
+				v.x = aimPos.x - obj->getPosition()->x;
+				v.y = aimPos.y - obj->getPosition()->y;
+				v.z = aimPos.z - obj->getPosition()->z - obj->getGeometryInfo().getMaxHeightAbovePosition() / 2;
+				Real len = v.length();
+				desiredPitch = (len > 0) ? ASin(v.z / len) : 0.0f;
+				if (turret->getGroundUnitPitch() > 0 && (target == nullptr || !target->isAirborneTarget()))
+				{
+					Weapon *w = obj->getCurrentWeapon();
+					Real range = w ? w->getAttackRange(obj) : 1.0f;
+					if (range < 1) range = 1;
+					desiredPitch += turret->getGroundUnitPitch() * (len / range);
+				}
+				if (desiredPitch < turret->getMinPitch())
+					desiredPitch = turret->getMinPitch();
+			}
+			turret->friend_turnTowardsPitch(desiredPitch, 1.0f);
+		}
 	}
 	else
 	{
@@ -1315,21 +1371,28 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 		Weapon *weapon = obj->getCurrentWeapon();
 		if (weapon && weapon->getStatus() == READY_TO_FIRE)
 		{
-			Coord3D target = m_directControlAim;
-			const Coord3D *pos = obj->getPosition();
-			Real dx = target.x - pos->x;
-			Real dy = target.y - pos->y;
-			Real dist = WWMath::Sqrt(dx*dx + dy*dy);
-			Real range = weapon->getAttackRange(obj);
-			if (dist > range && dist > 0.001f)
+			if (target && weapon->isWithinAttackRange(obj, target))
 			{
-				// shoot as far as we can in the chosen direction
-				Real k = range / dist;
-				target.x = pos->x + dx * k;
-				target.y = pos->y + dy * k;
+				obj->fireCurrentWeapon(target);
 			}
-			target.z = TheTerrainLogic->getGroundHeight(target.x, target.y);
-			obj->fireCurrentWeapon(&target);
+			else
+			{
+				Coord3D shot = aimPos;
+				const Coord3D *pos = obj->getPosition();
+				Real dx = shot.x - pos->x;
+				Real dy = shot.y - pos->y;
+				Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+				Real range = weapon->getAttackRange(obj);
+				if (dist > range && dist > 0.001f)
+				{
+					// shoot as far as we can in the chosen direction
+					Real k = range / dist;
+					shot.x = pos->x + dx * k;
+					shot.y = pos->y + dy * k;
+				}
+				shot.z = TheTerrainLogic->getGroundHeight(shot.x, shot.y);
+				obj->fireCurrentWeapon(&shot);
+			}
 		}
 	}
 

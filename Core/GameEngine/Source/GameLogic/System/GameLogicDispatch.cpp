@@ -501,9 +501,10 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			Int dcFlags = msg->getArgument( 0 )->integer;
 			ObjectID dcID = msg->getArgument( 1 )->objectID;
 			Coord3D dcAim = msg->getArgument( 2 )->location;
+			ObjectID dcTarget = (msg->getArgumentCount() > 3) ? msg->getArgument( 3 )->objectID : INVALID_ID;
 			Object *dcObj = findObjectByID( dcID );
 			if (dcObj && dcObj->getControllingPlayer() == msgPlayer && dcObj->getAI())
-				dcObj->getAI()->setDirectControl( dcFlags, &dcAim );
+				dcObj->getAI()->setDirectControl( dcFlags, &dcAim, dcTarget );
 			break;
 		}
 #endif

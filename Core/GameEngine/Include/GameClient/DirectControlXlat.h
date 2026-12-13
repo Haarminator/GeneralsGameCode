@@ -41,12 +41,15 @@ private:
 	void leave();
 	void sendState(Bool force);
 	Int buildFlags() const;
+	void updateAim();
 
 	Bool			m_active;
 	ObjectID	m_objectID;
 	Bool			m_forward, m_back, m_left, m_right, m_fire;
 	ICoord2D	m_mousePos;
 	Coord3D		m_aim;
+	ObjectID	m_targetID;
+	ObjectID	m_lastSentTargetID;
 	Int				m_lastSentFlags;
 	Coord3D		m_lastSentAim;
 	UnsignedInt	m_lastSentFrame;

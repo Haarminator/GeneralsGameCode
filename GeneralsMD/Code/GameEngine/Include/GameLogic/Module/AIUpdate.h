@@ -458,7 +458,7 @@ public:
 		DIRECT_CONTROL_RIGHT		= 0x10,
 		DIRECT_CONTROL_FIRE			= 0x20
 	};
-	void setDirectControl(Int flags, const Coord3D* aimPos);
+	void setDirectControl(Int flags, const Coord3D* aimPos, ObjectID targetID = INVALID_ID);
 	Bool isUnderDirectControl() const { return m_directControlActive; }
 
 	// "Planning Mode" -----------------------------------------------------------------------------------
@@ -820,6 +820,7 @@ private:
 	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
 	Int					m_directControlFlags;
 	Coord3D			m_directControlAim;
+	ObjectID		m_directControlTargetID;
 	Bool				m_directControlTurretWasEnabled[MAX_TURRETS];
 };
 

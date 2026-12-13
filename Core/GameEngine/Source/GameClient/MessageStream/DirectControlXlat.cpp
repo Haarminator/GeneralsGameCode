@@ -31,6 +31,8 @@ DirectControlTranslator::DirectControlTranslator()
 	m_forward = m_back = m_left = m_right = m_fire = FALSE;
 	m_mousePos.x = m_mousePos.y = 0;
 	m_aim.zero();
+	m_targetID = INVALID_ID;
+	m_lastSentTargetID = INVALID_ID;
 	m_lastSentFlags = 0;
 	m_lastSentAim.zero();
 	m_lastSentFrame = 0;
@@ -70,7 +72,7 @@ void DirectControlTranslator::sendState(Bool force)
 		Real dx = m_aim.x - m_lastSentAim.x;
 		Real dy = m_aim.y - m_lastSentAim.y;
 		Bool aimMoved = (dx*dx + dy*dy) > 4.0f;
-		if (flags == m_lastSentFlags && !aimMoved)
+		if (flags == m_lastSentFlags && !aimMoved && m_targetID == m_lastSentTargetID)
 			return;
 		// don't spam more than one aim-only update per logic frame
 		if (flags == m_lastSentFlags && now == m_lastSentFrame)
@@ -81,10 +83,31 @@ void DirectControlTranslator::sendState(Bool force)
 	msg->appendIntegerArgument( flags );
 	msg->appendObjectIDArgument( m_objectID );
 	msg->appendLocationArgument( m_aim );
+	msg->appendObjectIDArgument( m_targetID );
 
 	m_lastSentFlags = flags;
+	m_lastSentTargetID = m_targetID;
 	m_lastSentAim = m_aim;
 	m_lastSentFrame = now;
+}
+
+//-------------------------------------------------------------------------------------------------
+void DirectControlTranslator::updateAim()
+{
+	if (TheTacticalView == nullptr)
+		return;
+
+	Coord3D world;
+	if (TheTacticalView->screenToTerrain( &m_mousePos, &world ))
+		m_aim = world;
+
+	// is there a unit under the cursor? (not our own ride)
+	m_targetID = INVALID_ID;
+	Drawable *draw = TheTacticalView->pickDrawable( &m_mousePos, TRUE,
+		(PickType)(PICK_TYPE_SELECTABLE | PICK_TYPE_FORCEATTACKABLE) );
+	Object *obj = draw ? draw->getObject() : nullptr;
+	if (obj && obj->getID() != m_objectID && !obj->isEffectivelyDead())
+		m_targetID = obj->getID();
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -114,8 +137,8 @@ void DirectControlTranslator::tryEnter()
 	m_forward = m_back = m_left = m_right = m_fire = FALSE;
 	if (TheMouse)
 		m_mousePos = TheMouse->getMouseStatus()->pos;
-	if (TheTacticalView == nullptr || !TheTacticalView->screenToTerrain( &m_mousePos, &m_aim ))
-		m_aim = *obj->getPosition();
+	m_aim = *obj->getPosition();
+	updateAim();
 
 	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, ` to exit.") );
 	sendState(TRUE);
@@ -199,6 +222,7 @@ GameMessageDisposition DirectControlTranslator::translateGameMessage(const GameM
 			if (!m_active)
 				break;
 			m_mousePos = msg->getArgument( 0 )->pixel;
+			updateAim();
 			m_fire = TRUE;
 			sendState(FALSE);
 			return DESTROY_MESSAGE;	// fire instead of (de)selecting
@@ -237,12 +261,7 @@ GameMessageDisposition DirectControlTranslator::translateGameMessage(const GameM
 				break;
 			}
 
-			if (TheTacticalView)
-			{
-				Coord3D world;
-				if (TheTacticalView->screenToTerrain( &m_mousePos, &world ))
-					m_aim = world;
-			}
+			updateAim();
 			sendState(FALSE);
 			break;
 		}
