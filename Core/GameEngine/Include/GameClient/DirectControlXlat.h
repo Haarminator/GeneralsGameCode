@@ -12,6 +12,7 @@
 // W/S - forward / brake (reverse if the vehicle can), A/D - turn,
 // turretless vehicles swing towards the mouse while firing (unless you steer yourself),
 // mouse - aim, hold left mouse button - fire every loaded weapon. Press ` again (or Esc) to leave.
+// V toggles a chase camera behind the vehicle.
 // Hold Caps Lock and press 1 to toggle instant + free building (singleplayer test helper).
 
 #pragma once
@@ -52,6 +53,7 @@ private:
 	void updateAim();
 	void keepCameraAndSelection(Object *obj);
 	void toggleTestCheats();
+	void setChaseCamera(Bool on, Object *obj);
 	void drawRing(const Coord3D &center, Real radius, UnsignedInt color);
 	void drawText(Int index, const UnicodeString &text, Int x, Int y, UnsignedInt color, Bool centered);
 
@@ -75,6 +77,12 @@ private:
 	// camera
 	Real			m_savedMaxCameraHeight;
 	Real			m_savedCameraHeight;
+
+	// chase camera (behind and above the vehicle), toggled with V
+	Bool			m_chaseCam;
+	Real			m_chaseSavedAngle;
+	Real			m_chaseSavedPitch;
+	Real			m_chaseSavedHeight;
 
 	Bool			m_capsDown;	///< Caps Lock held (Caps+1 = instant & free build for testing)
 };

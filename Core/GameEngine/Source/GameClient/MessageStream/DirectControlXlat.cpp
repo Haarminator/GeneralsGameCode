@@ -57,6 +57,10 @@ DirectControlTranslator::DirectControlTranslator()
 	m_savedMaxCameraHeight = 0.0f;
 	m_savedCameraHeight = 0.0f;
 	m_capsDown = FALSE;
+	m_chaseCam = FALSE;
+	m_chaseSavedAngle = 0.0f;
+	m_chaseSavedPitch = 0.0f;
+	m_chaseSavedHeight = 0.0f;
 
 	TheDirectControl = this;
 }
@@ -131,7 +135,22 @@ void DirectControlTranslator::updateAim()
 
 	Coord3D world;
 	if (TheTacticalView->screenToTerrain( &m_mousePos, &world ))
+	{
 		m_aim = world;
+	}
+	else if (m_chaseCam)
+	{
+		// cursor is up in the sky: aim far away straight ahead of the camera
+		Object *me = TheGameLogic->findObjectByID( m_objectID );
+		if (me)
+		{
+			Real a = TheTacticalView->getAngle() + WWMATH_HALF_PI;
+			m_aim = *me->getPosition();
+			m_aim.x += Cos(a) * 1000.0f;
+			m_aim.y += Sin(a) * 1000.0f;
+			m_aim.z = TheTerrainLogic->getGroundHeight(m_aim.x, m_aim.y);
+		}
+	}
 
 	// is there a unit under the cursor? (not our own ride)
 	m_targetID = INVALID_ID;
@@ -154,6 +173,19 @@ void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 	if (TheTacticalView)
 	{
 		Coord3D p = *obj->getPosition();
+		if (m_chaseCam)
+		{
+			// swing around behind the hull (same convention the engine uses to follow aircraft)
+			const Real CHASE_TURN_RATE = 0.12f;	// fraction of the remaining turn per frame
+			const Real CHASE_LEAD = 60.0f;			// look a bit ahead so the vehicle sits low in the frame
+			Real heading = obj->getOrientation();
+			Real ideal = heading - WWMATH_HALF_PI;
+			Real diff = WWMath::Normalize_Angle( ideal - TheTacticalView->getAngle() );
+			TheTacticalView->setAngle( TheTacticalView->getAngle() + diff * CHASE_TURN_RATE );
+			p.x += Cos(heading) * CHASE_LEAD;
+			p.y += Sin(heading) * CHASE_LEAD;
+			p.z = TheTerrainLogic->getGroundHeight(p.x, p.y);
+		}
 		TheTacticalView->lookAt( &p );
 	}
 
@@ -164,6 +196,33 @@ void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 		TheInGameUI->deselectAllDrawables();
 		TheInGameUI->selectDrawable( draw );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void DirectControlTranslator::setChaseCamera(Bool on, Object *obj)
+{
+	if (TheTacticalView == nullptr || on == m_chaseCam)
+		return;
+
+	if (on)
+	{
+		const Real CHASE_PITCH_DEG = 18.0f;		// lower = more "over the shoulder"
+		const Real CHASE_HEIGHT_SCALE = 0.45f;	// share of the max zoom-out height
+		m_chaseSavedAngle = TheTacticalView->getAngle();
+		m_chaseSavedPitch = TheTacticalView->getPitch();
+		m_chaseSavedHeight = TheTacticalView->getHeightAboveGround();
+		TheTacticalView->setPitch( DEG_TO_RADF(CHASE_PITCH_DEG) );
+		TheTacticalView->setHeightAboveGround( TheTacticalView->getMaxHeightAboveGround() * CHASE_HEIGHT_SCALE );
+		if (obj)
+			TheTacticalView->setAngle( obj->getOrientation() - WWMATH_HALF_PI );	// start already behind
+	}
+	else
+	{
+		TheTacticalView->setAngle( m_chaseSavedAngle );
+		TheTacticalView->setPitch( m_chaseSavedPitch );
+		TheTacticalView->setHeightAboveGround( m_chaseSavedHeight );
+	}
+	m_chaseCam = on;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -230,7 +289,7 @@ void DirectControlTranslator::tryEnter()
 		TheTacticalView->lookAt( &p );
 	}
 
-	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, ` to exit.") );
+	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, V camera, ` to exit.") );
 	sendState(TRUE);
 }
 
@@ -247,6 +306,7 @@ void DirectControlTranslator::leave(Bool vehicleLost)
 	m_objectID = INVALID_ID;
 	m_targetID = INVALID_ID;
 
+	setChaseCamera(FALSE, nullptr);
 	if (TheTacticalView && m_savedMaxCameraHeight > 0.0f)
 	{
 		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight );
@@ -313,6 +373,10 @@ GameMessageDisposition DirectControlTranslator::translateGameMessage(const GameM
 				case KEY_ESC:
 					if (isPressed && !isRepeat)
 						leave(FALSE);
+					return DESTROY_MESSAGE;
+				case KEY_V:
+					if (isPressed && !isRepeat)
+						setChaseCamera( !m_chaseCam, TheGameLogic->findObjectByID( m_objectID ) );
 					return DESTROY_MESSAGE;
 				default:
 					return KEEP_MESSAGE;	// all other hotkeys keep working (selection ones are filtered later)
