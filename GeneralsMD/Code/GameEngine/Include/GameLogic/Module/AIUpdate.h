@@ -456,7 +456,11 @@ public:
 		DIRECT_CONTROL_BACK			= 0x04,
 		DIRECT_CONTROL_LEFT			= 0x08,
 		DIRECT_CONTROL_RIGHT		= 0x10,
-		DIRECT_CONTROL_FIRE			= 0x20
+		DIRECT_CONTROL_FIRE			= 0x20,
+		// bits 6..8: which weapon fires. 0 = everything that can, 1..3 = the Nth weapon as listed in the
+		// HUD (own non-dummy weapons first, then the gun platform riding on us)
+		DIRECT_CONTROL_WEAPON_SHIFT = 6,
+		DIRECT_CONTROL_WEAPON_MASK	= 0x1C0
 	};
 	void setDirectControl(Int flags, const Coord3D* aimPos, ObjectID targetID = INVALID_ID);
 	Bool isUnderDirectControl() const { return m_directControlActive; }
@@ -823,7 +827,7 @@ private:
 	Bool				m_fixLocoInPostProcess;
 
 	UpdateSleepTime doDirectControl();
-	void directControlRiders(Int flags);
+	void directControlRiders(Int flags, Int ownWeaponCount);
 	Bool directControlCanDrive(Real dirAngle);
 	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
 	Int					m_directControlFlags;

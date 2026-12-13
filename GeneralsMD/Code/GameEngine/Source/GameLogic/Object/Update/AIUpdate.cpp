@@ -1215,7 +1215,7 @@ void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos, Objec
 	else if (!active && m_directControlActive)
 	{
 		// leaving direct control: stop and give the unit back to its AI
-		directControlRiders(0);
+		directControlRiders(0, 0);
 		for (Int i = 0; i < MAX_TURRETS; ++i)
 		{
 			if (m_turretAI[i])
@@ -1239,17 +1239,40 @@ void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos, Objec
 }
 
 //-------------------------------------------------------------------------------------------------
+/** Weapons like GattlingBuildingGunAirDummy only exist so a unit can "aim" at something for a rider.
+		They do no damage and are not counted for weapon selection (the client HUD skips them too). */
+static Bool isDirectControlDummyWeapon(const Weapon *w)
+{
+	const char *name = w->getName().str();
+	for (const char *p = name; *p; ++p)
+		if (!strnicmp(p, "dummy", 5))
+			return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
 /** Gun platforms riding on us (Overlord gattling/propaganda/bunker, Avenger turret...) are put under
 		direct control too: their turret follows our cursor and they fire with us. They never drive.
 		Note: OverlordContain "redirects" its contained list to the rider's own contain once it carries
 		something, so the platform itself has to be fetched with friend_getRider(). */
-void AIUpdateInterface::directControlRiders(Int flags)
+void AIUpdateInterface::directControlRiders(Int flags, Int ownWeaponCount)
 {
 	ContainModuleInterface *contain = getObject()->getContain();
 	if (contain == nullptr)
 		return;
 
 	Int riderFlags = flags & (DIRECT_CONTROL_ACTIVE | DIRECT_CONTROL_FIRE);
+
+	// weapon selection: the rider's weapons come after ours in the list
+	Int mode = (flags & DIRECT_CONTROL_WEAPON_MASK) >> DIRECT_CONTROL_WEAPON_SHIFT;
+	if (mode != 0)
+	{
+		Int riderIndex = mode - 1 - ownWeaponCount;
+		if (riderIndex < 0)
+			riderFlags &= ~DIRECT_CONTROL_FIRE;	// one of OUR weapons is selected, the rider holds fire
+		else
+			riderFlags |= ((riderIndex + 1) << DIRECT_CONTROL_WEAPON_SHIFT) & DIRECT_CONTROL_WEAPON_MASK;
+	}
 
 	const Object *rider = contain->friend_getRider();
 	if (rider && !rider->isEffectivelyDead() && rider->isKindOf(KINDOF_PORTABLE_STRUCTURE))
@@ -1365,6 +1388,7 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 	const Int flags = m_directControlFlags;
 	const Bool fireHeld = (flags & DIRECT_CONTROL_FIRE) != 0;
 	const Bool isRider = (obj->getContainedBy() != nullptr);
+	const Int weaponMode = (flags & DIRECT_CONTROL_WEAPON_MASK) >> DIRECT_CONTROL_WEAPON_SHIFT;
 
 	// ---------------- target ----------------
 	// If the cursor is over a unit, lock onto it so direct-hit weapons (gattling, rifles...) actually
@@ -1573,10 +1597,16 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 		Real dy = aimPos.y - pos->y;
 		Real dist = WWMath::Sqrt(dx*dx + dy*dy);
 
+		Int listIndex = -1;
 		for (slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
 		{
 			Weapon *weapon = obj->getWeaponInWeaponSlot((WeaponSlotType)slot);
-			if (weapon == nullptr || weapon->getStatus() != READY_TO_FIRE)
+			if (weapon == nullptr || isDirectControlDummyWeapon(weapon))
+				continue;
+			++listIndex;
+			if (weaponMode != 0 && weaponMode - 1 != listIndex)
+				continue;	// not the selected weapon
+			if (weapon->getStatus() != READY_TO_FIRE)
 				continue;
 
 			// aimed?
@@ -1620,7 +1650,16 @@ UpdateSleepTime AIUpdateInterface::doDirectControl()
 
 	// gun platforms riding on us aim and fire with us
 	if (!isRider)
-		directControlRiders(flags);
+	{
+		Int ownCount = 0;
+		for (slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
+		{
+			Weapon *w = obj->getWeaponInWeaponSlot((WeaponSlotType)slot);
+			if (w && !isDirectControlDummyWeapon(w))
+				++ownCount;
+		}
+		directControlRiders(flags, ownCount);
+	}
 
 	return UPDATE_SLEEP_NONE;
 }

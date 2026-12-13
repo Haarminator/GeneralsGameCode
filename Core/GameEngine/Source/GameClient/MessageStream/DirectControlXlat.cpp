@@ -63,6 +63,7 @@ void DirectControlSettings::setDefaults()
 	smallArcThickness = 3;
 	arcGap = 5;
 	arcBackAlpha = 90;
+	defaultWeaponMode = 1;
 }
 
 static const char *s_defaultSettingsText =
@@ -89,7 +90,10 @@ static const char *s_defaultSettingsText =
 	"SmallArcSpan             = 60     ; length of the 2nd/3rd weapon arcs, degrees\n"
 	"SmallArcThickness        = 3      ; thickness of the 2nd/3rd weapon arcs, pixels\n"
 	"ArcGap                   = 5      ; gap between neighbouring arcs, pixels\n"
-	"ArcBackgroundAlpha       = 90     ; 0..255, the 'empty' part of the arcs\n";
+	"ArcBackgroundAlpha       = 90     ; 0..255, the 'empty' part of the arcs\n"
+	"\n"
+	"; ---- weapons ----\n"
+	"DefaultWeaponMode        = 1      ; weapon selected when you start driving: 1..3, or 4 = all weapons\n";
 
 static void trimInPlace(char *&b, char *&e)
 {
@@ -156,6 +160,7 @@ void DirectControlTranslator::loadSettings()
 		else if (!stricmp(kb, "SmallArcThickness"))					m_settings.smallArcThickness = iv;
 		else if (!stricmp(kb, "ArcGap"))										m_settings.arcGap = iv;
 		else if (!stricmp(kb, "ArcBackgroundAlpha"))				m_settings.arcBackAlpha = iv;
+		else if (!stricmp(kb, "DefaultWeaponMode"))					m_settings.defaultWeaponMode = iv;
 	}
 	fclose(fp);
 
@@ -218,6 +223,7 @@ DirectControlTranslator::DirectControlTranslator()
 	m_savedMaxCameraHeight = 0.0f;
 	m_savedCameraHeight = 0.0f;
 	m_capsDown = FALSE;
+	m_weaponMode = 1;
 	m_controlBarWasHidden = FALSE;
 	m_controlBarHiddenByUs = FALSE;
 	m_settings.setDefaults();
@@ -255,6 +261,7 @@ Int DirectControlTranslator::buildFlags() const
 	if (m_left)			flags |= DIRECTCONTROL_LEFT;
 	if (m_right)		flags |= DIRECTCONTROL_RIGHT;
 	if (m_fire)			flags |= DIRECTCONTROL_FIRE;
+	flags |= (m_weaponMode << DIRECTCONTROL_WEAPON_SHIFT) & DIRECTCONTROL_WEAPON_MASK;
 	return flags;
 }
 
@@ -413,6 +420,33 @@ void DirectControlTranslator::toggleTestCheats()
 }
 
 //-------------------------------------------------------------------------------------------------
+void DirectControlTranslator::selectWeapon(Int mode)
+{
+	Object *obj = TheGameLogic->findObjectByID( m_objectID );
+	if (obj == nullptr)
+		return;
+
+	Weapon *weapons[MAX_SLOTS];
+	Object *owners[MAX_SLOTS];
+	Int count = collectWeapons(obj, weapons, owners, MAX_SLOTS);
+
+	if (mode == 0)
+	{
+		m_weaponMode = 0;
+		TheInGameUI->message( UnicodeString(L"Weapon: ALL") );
+	}
+	else if (mode >= 1 && mode <= 3 && mode <= count)
+	{
+		m_weaponMode = mode;
+		UnicodeString name, msg;
+		name.translate( weapons[mode - 1]->getName() );
+		msg.format( L"Weapon %d: %ls", mode, name.str() );
+		TheInGameUI->message( msg );
+	}
+	sendState(FALSE);
+}
+
+//-------------------------------------------------------------------------------------------------
 void DirectControlTranslator::tryEnter()
 {
 	if (TheInGameUI->getSelectCount() != 1)
@@ -464,6 +498,17 @@ void DirectControlTranslator::tryEnter()
 
 	if (m_settings.hideControlBar)
 		setControlBarHidden( TRUE );
+
+	{
+		Weapon *weapons[MAX_SLOTS];
+		Object *owners[MAX_SLOTS];
+		Int count = collectWeapons(obj, weapons, owners, MAX_SLOTS);
+		Int mode = m_settings.defaultWeaponMode;
+		if (mode >= 4 || mode <= 0)
+			m_weaponMode = 0;
+		else
+			m_weaponMode = (mode <= count) ? mode : 1;
+	}
 
 	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, V camera, ` to exit.") );
 	sendState(TRUE);
@@ -559,6 +604,13 @@ GameMessageDisposition DirectControlTranslator::translateGameMessage(const GameM
 				case KEY_V:
 					if (isPressed && !isRepeat)
 						setChaseCamera( !m_chaseCam, TheGameLogic->findObjectByID( m_objectID ) );
+					return DESTROY_MESSAGE;
+				case KEY_1:
+				case KEY_2:
+				case KEY_3:
+				case KEY_4:
+					if (isPressed && !isRepeat)
+						selectWeapon( key == KEY_4 ? 0 : (key == KEY_1 ? 1 : (key == KEY_2 ? 2 : 3)) );
 					return DESTROY_MESSAGE;
 				default:
 					return KEEP_MESSAGE;	// all other hotkeys keep working (selection ones are filtered later)
@@ -873,7 +925,7 @@ void DirectControlTranslator::drawHUD()
 		// ---- range rings (skip duplicates, e.g. two identical guns)
 		Real maxR = w->getAttackRange( owner );
 		Real minR = w->getTemplate()->getMinimumAttackRange();
-		if (m_settings.showRangeRings)
+		if (m_settings.showRangeRings && (m_weaponMode == 0 || m_weaponMode - 1 == k))
 		{
 			if (maxR != lastMax)
 				drawRing( *pos, maxR, WHITE );
@@ -891,9 +943,13 @@ void DirectControlTranslator::drawHUD()
 		else
 			inRange = (w->getAntiMask() & WEAPON_ANTI_GROUND) != 0 && dist >= minR && dist <= maxR;
 		Bool ready = (w->getStatus() == READY_TO_FIRE);
-		if (inRange) anyInRange = TRUE;
-		if (inRange && ready) anyReady = TRUE;
-		if (dist >= minR) allTooClose = FALSE;
+		Bool selected = (m_weaponMode == 0 || m_weaponMode - 1 == k);
+		if (selected)
+		{
+			if (inRange) anyInRange = TRUE;
+			if (inRange && ready) anyReady = TRUE;
+			if (dist >= minR) allTooClose = FALSE;
+		}
 
 		fills[k] = reloadFill( k, w, now );
 		readies[k] = ready;
@@ -954,7 +1010,11 @@ void DirectControlTranslator::drawHUD()
 		                   + (k - 1) * (m_settings.smallArcThickness + m_settings.arcGap) + m_settings.smallArcThickness / 2;
 		Real span = big ? m_settings.arcSpanDeg : m_settings.smallArcSpanDeg;
 		Int thick = big ? m_settings.arcThickness : m_settings.smallArcThickness;
-		drawArc( cx, cy, radius, 0.0f, span, fills[k], TRUE, thick, readies[k] ? GREEN : YELLOW, BACK );
+		Bool selected = (m_weaponMode == 0 || m_weaponMode - 1 == k);
+		UnsignedInt arcCol = readies[k] ? GREEN : YELLOW;
+		if (!selected)
+			arcCol = readies[k] ? GameMakeColor(70, 255, 70, 70) : GameMakeColor(255, 210, 40, 70);
+		drawArc( cx, cy, radius, 0.0f, span, fills[k], TRUE, thick, arcCol, BACK );
 
 		// clip counter for the main gun, right under the arc's bottom end
 		if (big && weapons[k]->getClipSize() > 1 && textIdx < MAX_TEXTS)

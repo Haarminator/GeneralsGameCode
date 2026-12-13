@@ -11,7 +11,7 @@
 // Press ` (the key under Esc) with a single vehicle selected to drive it yourself:
 // W/S - forward / brake (reverse if the vehicle can), A/D - turn,
 // turretless vehicles swing towards the mouse while firing (unless you steer yourself),
-// mouse - aim, hold left mouse button - fire every loaded weapon. Press ` again (or Esc) to leave.
+// mouse - aim, hold left mouse button - fire; 1/2/3 pick a weapon, 4 = all weapons. Press ` again (or Esc) to leave.
 // V toggles a chase camera behind the vehicle.
 // Hold Caps Lock and press 1 to toggle instant + free building (singleplayer test helper).
 
@@ -46,6 +46,7 @@ struct DirectControlSettings
 	Int  smallArcThickness;
 	Int  arcGap;										///< gap between the big and the small arcs
 	Int  arcBackAlpha;
+	Int  defaultWeaponMode;					///< 1..3 = that weapon, 4 = everything
 
 	void setDefaults();
 };
@@ -57,7 +58,9 @@ enum DirectControlFlags
 	DIRECTCONTROL_BACK		= 0x04,
 	DIRECTCONTROL_LEFT		= 0x08,
 	DIRECTCONTROL_RIGHT		= 0x10,
-	DIRECTCONTROL_FIRE		= 0x20
+	DIRECTCONTROL_FIRE		= 0x20,
+	DIRECTCONTROL_WEAPON_SHIFT = 6,			///< bits 6..8: 0 = all weapons, 1..3 = Nth weapon in the HUD list
+	DIRECTCONTROL_WEAPON_MASK  = 0x1C0
 };
 
 class DirectControlTranslator : public GameMessageTranslator
@@ -120,6 +123,9 @@ private:
 	DirectControlSettings m_settings;
 	Bool			m_controlBarWasHidden;
 	Bool			m_controlBarHiddenByUs;
+
+	Int				m_weaponMode;		///< 0 = all, 1..3 = selected weapon
+	void selectWeapon(Int mode);
 
 	Bool			m_capsDown;	///< Caps Lock held (Caps+1 = instant & free build for testing)
 };
