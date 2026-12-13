@@ -172,13 +172,18 @@ void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 	// camera lock, which hides/re-renders the locked object and doesn't get along with Overlord riders.
 	if (TheTacticalView)
 	{
+		// follow the smoothed (rendered) position, not the 30 Hz logic one, or the world judders
 		Coord3D p = *obj->getPosition();
+		Real heading = obj->getOrientation();
+#if RTS_ZEROHOUR
+		if (Drawable *d = obj->getDrawable())
+			d->getInterpolatedPosition(&p, &heading);
+#endif
 		if (m_chaseCam)
 		{
 			// swing around behind the hull (same convention the engine uses to follow aircraft)
 			const Real CHASE_TURN_RATE = 0.12f;	// fraction of the remaining turn per frame
 			const Real CHASE_LEAD = 60.0f;			// look a bit ahead so the vehicle sits low in the frame
-			Real heading = obj->getOrientation();
 			Real ideal = heading - WWMATH_HALF_PI;
 			Real diff = WWMath::Normalize_Angle( ideal - TheTacticalView->getAngle() );
 			TheTacticalView->setAngle( TheTacticalView->getAngle() + diff * CHASE_TURN_RATE );
@@ -267,6 +272,9 @@ void DirectControlTranslator::tryEnter()
 
 	m_active = TRUE;
 	m_objectID = obj->getID();
+#if RTS_ZEROHOUR
+	draw->setRenderInterpolation( TRUE );
+#endif
 	m_forward = m_back = m_left = m_right = m_fire = FALSE;
 	for (Int i = 0; i < MAX_SLOTS; ++i)
 	{
@@ -303,6 +311,11 @@ void DirectControlTranslator::leave(Bool vehicleLost)
 	m_forward = m_back = m_left = m_right = m_fire = FALSE;
 	if (!vehicleLost)
 		sendState(TRUE);	// flags == 0 -> logic gives the unit back to its AI
+#if RTS_ZEROHOUR
+	if (Object *me = TheGameLogic->findObjectByID( m_objectID ))
+		if (Drawable *d = me->getDrawable())
+			d->setRenderInterpolation( FALSE );
+#endif
 	m_objectID = INVALID_ID;
 	m_targetID = INVALID_ID;
 
@@ -551,7 +564,13 @@ void DirectControlTranslator::drawHUD()
 	if (obj == nullptr || obj->isEffectivelyDead())
 		return;
 
-	const Coord3D *pos = obj->getPosition();
+	// rings follow the smoothed (rendered) vehicle position
+	Coord3D smoothPos = *obj->getPosition();
+#if RTS_ZEROHOUR
+	if (Drawable *d = obj->getDrawable())
+		d->getInterpolatedPosition(&smoothPos, nullptr);
+#endif
+	const Coord3D *pos = &smoothPos;
 	Object *target = (m_targetID != INVALID_ID) ? TheGameLogic->findObjectByID( m_targetID ) : nullptr;
 	if (target && target->isEffectivelyDead())
 		target = nullptr;

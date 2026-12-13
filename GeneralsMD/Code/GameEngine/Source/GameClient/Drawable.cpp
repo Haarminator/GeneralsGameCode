@@ -394,6 +394,12 @@ Drawable::Drawable( const ThingTemplate *thingTemplate, DrawableStatusBits statu
 
 	m_locoInfo = nullptr;
 	m_physicsXform = nullptr;
+	m_renderInterp = FALSE;
+	m_interpSyncTime = 0;
+	m_interpPrevPos.Set(0.0f, 0.0f, 0.0f);
+	m_interpCurPos.Set(0.0f, 0.0f, 0.0f);
+	m_interpPrevYaw = 0.0f;
+	m_interpCurYaw = 0.0f;
 
 	// sanity
 	if( TheGameClient == nullptr || thingTemplate == nullptr )
@@ -1394,6 +1400,67 @@ void Drawable::applyPhysicsXform(Matrix3D* mtx)
 		mtx->Rotate_X( -interpRoll );
 		mtx->Rotate_Z( interpYaw );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::setRenderInterpolation(Bool enable)
+{
+	if (enable && !m_renderInterp)
+		m_interpSyncTime = 0;	// start fresh: no stale "previous" position
+	m_renderInterp = enable;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Track the last two logic-frame transforms. Called lazily by whoever needs the interpolated
+		transform first in a render frame (the camera or the draw), so both always agree. */
+void Drawable::updateRenderInterpolation()
+{
+	const UnsignedInt syncTime = WW3D::Get_Sync_Time();
+	if (syncTime == m_interpSyncTime)
+		return;
+
+	const Matrix3D *mtx = getTransformMatrix();
+	Vector3 pos = mtx->Get_Translation();
+	Real yaw = mtx->Get_Z_Rotation();
+
+	if (m_interpSyncTime != 0 && m_interpSyncTime == WW3D::Get_Previous_Sync_Time())
+	{
+		m_interpPrevPos = m_interpCurPos;
+		m_interpPrevYaw = m_interpCurYaw;
+	}
+	else
+	{
+		// first frame, or we skipped logic frames: nothing sensible to blend from
+		m_interpPrevPos = pos;
+		m_interpPrevYaw = yaw;
+	}
+	m_interpCurPos = pos;
+	m_interpCurYaw = yaw;
+	m_interpSyncTime = syncTime;
+}
+
+//-------------------------------------------------------------------------------------------------
+void Drawable::getInterpolatedPosition(Coord3D *pos, Real *yaw)
+{
+	if (!m_renderInterp)
+	{
+		const Matrix3D *mtx = getTransformMatrix();
+		Vector3 v = mtx->Get_Translation();
+		if (pos) { pos->x = v.X; pos->y = v.Y; pos->z = v.Z; }
+		if (yaw) *yaw = mtx->Get_Z_Rotation();
+		return;
+	}
+
+	updateRenderInterpolation();
+	const Real t = TheFramePacer->getLogicFramePhase();
+	if (pos)
+	{
+		pos->x = WWMath::Lerp(m_interpPrevPos.X, m_interpCurPos.X, t);
+		pos->y = WWMath::Lerp(m_interpPrevPos.Y, m_interpCurPos.Y, t);
+		pos->z = WWMath::Lerp(m_interpPrevPos.Z, m_interpCurPos.Z, t);
+	}
+	if (yaw)
+		*yaw = m_interpPrevYaw + WWMath::Normalize_Angle(m_interpCurYaw - m_interpPrevYaw) * t;
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -2629,6 +2696,19 @@ void Drawable::draw()
 
 	// call the database defined draw action method
 	Matrix3D transformMtx = *getTransformMatrix();
+
+	// Direct control: draw the vehicle between its last two logic positions so it (and the camera glued
+	// to it) moves smoothly when the render rate is above the 30 Hz logic rate.
+	if (m_renderInterp)
+	{
+		Coord3D p;
+		Real yaw;
+		getInterpolatedPosition(&p, &yaw);
+		Real dYaw = WWMath::Normalize_Angle(yaw - m_interpCurYaw);
+		transformMtx.Set_Translation(Vector3(0.0f, 0.0f, 0.0f));
+		transformMtx.Pre_Rotate_Z(dYaw);
+		transformMtx.Set_Translation(Vector3(p.x, p.y, p.z));
+	}
 	if (!isInstanceIdentity())
 	{
 #ifdef ALLOW_TEMPORARIES
