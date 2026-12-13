@@ -9,9 +9,10 @@
 */
 
 // Press ` (the key under Esc) with a single vehicle selected to drive it yourself:
-// W/S - forward / brake (reverse if the vehicle can), A/D - turn (turret vehicles),
-// turretless vehicles turn their hull towards the mouse,
+// W/S - forward / brake (reverse if the vehicle can), A/D - turn,
+// turretless vehicles swing towards the mouse while firing (unless you steer yourself),
 // mouse - aim, hold left mouse button - fire every loaded weapon. Press ` again (or Esc) to leave.
+// Hold Caps Lock and press 1 to toggle instant + free building (singleplayer test helper).
 
 #pragma once
 
@@ -50,6 +51,7 @@ private:
 	Int buildFlags() const;
 	void updateAim();
 	void keepCameraAndSelection(Object *obj);
+	void toggleTestCheats();
 	void drawRing(const Coord3D &center, Real radius, UnsignedInt color);
 	void drawText(Int index, const UnicodeString &text, Int x, Int y, UnsignedInt color, Bool centered);
 
@@ -69,6 +71,12 @@ private:
 	UnsignedInt	m_reloadLastRemain[MAX_SLOTS];
 
 	DisplayString *m_texts[MAX_TEXTS];
+
+	// camera
+	Real			m_savedMaxCameraHeight;
+	Real			m_savedCameraHeight;
+
+	Bool			m_capsDown;	///< Caps Lock held (Caps+1 = instant & free build for testing)
 };
 
 /// Runs right after the MetaEventTranslator: eats hotkeys that would change the selection

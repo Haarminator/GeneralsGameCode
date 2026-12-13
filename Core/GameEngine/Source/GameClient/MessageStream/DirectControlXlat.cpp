@@ -54,6 +54,9 @@ DirectControlTranslator::DirectControlTranslator()
 	}
 	for (i = 0; i < MAX_TEXTS; ++i)
 		m_texts[i] = nullptr;
+	m_savedMaxCameraHeight = 0.0f;
+	m_savedCameraHeight = 0.0f;
+	m_capsDown = FALSE;
 
 	TheDirectControl = this;
 }
@@ -146,11 +149,12 @@ void DirectControlTranslator::updateAim()
 //-------------------------------------------------------------------------------------------------
 void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 {
-	// camera glued to the vehicle
-	if (TheTacticalView && TheTacticalView->getCameraLock() != m_objectID)
+	// camera glued to the vehicle. We centre it ourselves every frame instead of using the engine's
+	// camera lock, which hides/re-renders the locked object and doesn't get along with Overlord riders.
+	if (TheTacticalView)
 	{
-		TheTacticalView->setCameraLock( m_objectID );
-		TheTacticalView->setSnapMode( View::LOCK_FOLLOW, 0.0f );
+		Coord3D p = *obj->getPosition();
+		TheTacticalView->lookAt( &p );
 	}
 
 	// and the vehicle stays the one and only selected unit
@@ -160,6 +164,24 @@ void DirectControlTranslator::keepCameraAndSelection(Object *obj)
 		TheInGameUI->deselectAllDrawables();
 		TheInGameUI->selectDrawable( draw );
 	}
+}
+
+//-------------------------------------------------------------------------------------------------
+void DirectControlTranslator::toggleTestCheats()
+{
+	if (TheGameLogic->isInMultiplayerGame())
+	{
+		TheInGameUI->message( UnicodeString(L"Instant/free build is singleplayer only.") );
+		return;
+	}
+	Player *player = ThePlayerList->getLocalPlayer();
+	if (player == nullptr)
+		return;
+
+	Bool enable = !player->isTestBuildMode();
+	player->setTestBuildMode( enable );
+	TheInGameUI->message( enable ? UnicodeString(L"TEST MODE: instant & free building ON")
+	                             : UnicodeString(L"TEST MODE: instant & free building OFF") );
 }
 
 //-------------------------------------------------------------------------------------------------
@@ -199,9 +221,13 @@ void DirectControlTranslator::tryEnter()
 
 	if (TheTacticalView)
 	{
-		TheTacticalView->setCameraLock( m_objectID );
-		TheTacticalView->setSnapMode( View::LOCK_FOLLOW, 0.0f );
-		TheTacticalView->snapToCameraLock();
+		// 25% more height than normal max zoom, so long range guns (Inferno...) can see their targets
+		m_savedMaxCameraHeight = TheTacticalView->getMaxHeightAboveGround();
+		m_savedCameraHeight = TheTacticalView->getHeightAboveGround();
+		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight * 1.25f );
+		TheTacticalView->setHeightAboveGround( m_savedMaxCameraHeight * 1.25f );
+		Coord3D p = *obj->getPosition();
+		TheTacticalView->lookAt( &p );
 	}
 
 	TheInGameUI->message( UnicodeString(L"Direct control ON: WASD drive, mouse aim, LMB fire, ` to exit.") );
@@ -221,8 +247,12 @@ void DirectControlTranslator::leave(Bool vehicleLost)
 	m_objectID = INVALID_ID;
 	m_targetID = INVALID_ID;
 
-	if (TheTacticalView)
-		TheTacticalView->setCameraLock( INVALID_ID );
+	if (TheTacticalView && m_savedMaxCameraHeight > 0.0f)
+	{
+		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight );
+		TheTacticalView->setHeightAboveGround( m_savedCameraHeight );
+		m_savedMaxCameraHeight = 0.0f;
+	}
 
 	TheInGameUI->message( vehicleLost ? UnicodeString(L"Direct control OFF: vehicle lost.")
 	                                  : UnicodeString(L"Direct control OFF.") );
@@ -246,6 +276,18 @@ GameMessageDisposition DirectControlTranslator::translateGameMessage(const GameM
 			Int state = msg->getArgument( 1 )->integer;
 			Bool isPressed = !BitIsSet( state, KEY_STATE_UP );
 			Bool isRepeat = BitIsSet( state, KEY_STATE_AUTOREPEAT );
+
+			if (key == KEY_CAPS)
+			{
+				m_capsDown = isPressed;
+				break;
+			}
+			if (key == KEY_1 && m_capsDown)
+			{
+				if (isPressed && !isRepeat)
+					toggleTestCheats();
+				return DESTROY_MESSAGE;	// don't select control group 1
+			}
 
 			if (key == KEY_TICK)
 			{

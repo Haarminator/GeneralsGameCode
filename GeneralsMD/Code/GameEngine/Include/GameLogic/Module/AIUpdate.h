@@ -823,13 +823,13 @@ private:
 	Bool				m_fixLocoInPostProcess;
 
 	UpdateSleepTime doDirectControl();
-	void directControlRiders(Object *target);
-	Bool directControlCanDrive(Real dirAngle) const;
+	void directControlRiders(Int flags);
+	Bool directControlCanDrive(Real dirAngle);
 	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
 	Int					m_directControlFlags;
 	Coord3D			m_directControlAim;
 	ObjectID		m_directControlTargetID;
-	ObjectID		m_directControlRiderTargetID;
+	UnsignedInt	m_directControlNextYieldFrame;
 	Bool				m_directControlTurretWasEnabled[MAX_TURRETS];
 };
 
