@@ -339,6 +339,10 @@ public:
 
 #endif
 
+	/// Direct control mod: singleplayer test mode, everything builds instantly and for free (Caps+1)
+	void setTestBuildMode(Bool enable) { m_testBuildMode = enable; }
+	Bool isTestBuildMode() const { return m_testBuildMode; }
+
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	/// No time building cheat key
 	void toggleInstantBuild(){ m_DEMO_instantBuild = !m_DEMO_instantBuild; }
@@ -812,6 +816,8 @@ private:
 #if defined(RTS_DEBUG) || defined(_ALLOW_DEBUG_CHEATS_IN_RELEASE)
 	Bool									m_DEMO_instantBuild;		///< Can I build anything in one frame?
 #endif
+
+	Bool									m_testBuildMode;				///< instant & free building (not saved)
 
 	ScoreKeeper						m_scoreKeeper;					///< The local scorekeeper for this player
 

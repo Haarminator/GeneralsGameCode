@@ -160,6 +160,8 @@ Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 		return 1;
 	}
 #endif
+	if( player->isTestBuildMode() )
+		return 1;
 
 	///@todo modify this by power state of player
 	return m_buildTime * LOGICFRAMES_PER_SECOND;
@@ -171,6 +173,8 @@ Int UpgradeTemplate::calcTimeToBuild( Player *player ) const
 //-------------------------------------------------------------------------------------------------
 Int UpgradeTemplate::calcCostToBuild( Player *player ) const
 {
+	if( player && player->isTestBuildMode() )
+		return 0;
 
 	///@todo modify this by any player handicaps
 	return m_cost;

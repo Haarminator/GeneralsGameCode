@@ -588,6 +588,12 @@ public:
   Real friend_getExplicitOpacity() { return m_explicitOpacity; }
   Real friend_getEffectiveStealthOpacity() { return m_effectiveStealthOpacity; }
 
+	// Direct (WASD) control: smooth the rendered position/heading of this drawable between logic frames
+	void setRenderInterpolation(Bool enable);
+	Bool isRenderInterpolated() const { return m_renderInterp; }
+	void getInterpolatedPosition(Coord3D *pos, Real *yaw);	///< position/heading as it is rendered right now
+
+
 protected:
 
 	// snapshot methods
@@ -711,6 +717,15 @@ private:
 	DrawableLocoInfo*	m_locoInfo;	// lazily allocated
 
 	PhysicsXformInfo* m_physicsXform;
+
+	// render interpolation (direct control)
+	void updateRenderInterpolation();
+	Bool				m_renderInterp;
+	UnsignedInt	m_interpSyncTime;
+	Vector3			m_interpPrevPos;
+	Vector3			m_interpCurPos;
+	Real				m_interpPrevYaw;
+	Real				m_interpCurYaw;
 
 	RefCountPtr<DynamicAudioEventRTS> m_ambientSound;		///< sound module for ambient sound (lazily allocated)
 

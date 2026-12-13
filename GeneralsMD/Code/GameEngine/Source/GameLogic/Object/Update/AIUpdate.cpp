@@ -69,6 +69,7 @@
 #include "GameLogic/ScriptEngine.h"
 #include "GameLogic/TurretAI.h"
 #include "GameLogic/Weapon.h"
+#include "GameLogic/TerrainLogic.h"
 #include "Common/Radar.h"									// For TheRadar
 
 #include <Utility/algorithm_adapter.h>
@@ -284,6 +285,13 @@ AIUpdateInterface::AIUpdateInterface( Thing *thing, const ModuleData* moduleData
 	m_retryPath = FALSE;
 	m_isInUpdate = FALSE;
 	m_fixLocoInPostProcess = FALSE;
+	m_directControlActive = FALSE;
+	m_directControlFlags = 0;
+	m_directControlAim.zero();
+	m_directControlTargetID = INVALID_ID;
+	m_directControlNextYieldFrame = 0;
+	for (i = 0; i < MAX_TURRETS; i++)
+		m_directControlTurretWasEnabled[i] = TRUE;
 
 	// ---------------------------------------------
 
@@ -1011,6 +1019,28 @@ UpdateSleepTime AIUpdateInterface::update()
 
 	USE_PERF_TIMER(AIUpdateInterface_update)
 
+	if (m_directControlActive)
+	{
+		Object *dcObj = getObject();
+		if (dcObj->isEffectivelyDead() || isAiInDeadState() ||
+				dcObj->isDisabledByType( DISABLED_PARALYZED ) ||
+				dcObj->isDisabledByType( DISABLED_UNMANNED ) ||
+				dcObj->isDisabledByType( DISABLED_EMP ) ||
+				dcObj->isDisabledByType( DISABLED_SUBDUED ) ||
+				dcObj->isDisabledByType( DISABLED_HACKED ))
+		{
+			// drop out of direct control and let the normal AI handle death/disabled states
+			setDirectControl(0, nullptr);
+		}
+		else
+		{
+			m_isInUpdate = TRUE;
+			UpdateSleepTime dcSleep = doDirectControl();
+			m_isInUpdate = FALSE;
+			return dcSleep;
+		}
+	}
+
 	m_isInUpdate = TRUE;
 
 	m_completedWaypoint = nullptr; // Reset so state machine update can set it if we just completed the path.
@@ -1154,6 +1184,485 @@ UpdateSleepTime AIUpdateInterface::update()
 }
 
 
+
+//-------------------------------------------------------------------------------------------------
+/**
+ * Direct (WASD) control. Called from GameLogicDispatch when a MSG_DIRECT_CONTROL arrives.
+ * While active, the regular AI state machine is bypassed and the unit is driven by the player.
+ */
+void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos, ObjectID targetID)
+{
+	Object *obj = getObject();
+	Bool active = (flags & DIRECT_CONTROL_ACTIVE) != 0;
+
+	if (active && !m_directControlActive)
+	{
+		// entering direct control: forget all current orders
+		aiIdle(CMD_FROM_AI);
+		destroyPath();
+		setLocomotorGoalNone();
+		for (Int i = 0; i < MAX_TURRETS; ++i)
+		{
+			if (m_turretAI[i])
+			{
+				m_directControlTurretWasEnabled[i] = m_turretAI[i]->isTurretEnabled();
+				m_turretAI[i]->setTurretTargetPosition(nullptr);
+				m_turretAI[i]->setTurretEnabled(FALSE);
+			}
+		}
+		m_directControlNextYieldFrame = 0;
+	}
+	else if (!active && m_directControlActive)
+	{
+		// leaving direct control: stop and give the unit back to its AI
+		directControlRiders(0, 0);
+		for (Int i = 0; i < MAX_TURRETS; ++i)
+		{
+			if (m_turretAI[i])
+				m_turretAI[i]->setTurretEnabled(m_directControlTurretWasEnabled[i]);
+		}
+		destroyPath();
+		setLocomotorGoalNone();
+		obj->clearModelConditionState(MODELCONDITION_MOVING);
+		m_directControlActive = FALSE;
+		m_directControlFlags = 0;
+		aiIdle(CMD_FROM_AI);
+	}
+
+	m_directControlActive = active;
+	m_directControlFlags = active ? flags : 0;
+	if (aimPos)
+		m_directControlAim = *aimPos;
+	m_directControlTargetID = active ? targetID : INVALID_ID;
+
+	setWakeFrame(obj, UPDATE_SLEEP_NONE);
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Weapons like GattlingBuildingGunAirDummy only exist so a unit can "aim" at something for a rider.
+		They do no damage and are not counted for weapon selection (the client HUD skips them too). */
+static Bool isDirectControlDummyWeapon(const Weapon *w)
+{
+	const char *name = w->getName().str();
+	for (const char *p = name; *p; ++p)
+		if (!strnicmp(p, "dummy", 5))
+			return TRUE;
+	return FALSE;
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Gun platforms riding on us (Overlord gattling/propaganda/bunker, Avenger turret...) are put under
+		direct control too: their turret follows our cursor and they fire with us. They never drive.
+		Note: OverlordContain "redirects" its contained list to the rider's own contain once it carries
+		something, so the platform itself has to be fetched with friend_getRider(). */
+void AIUpdateInterface::directControlRiders(Int flags, Int ownWeaponCount)
+{
+	ContainModuleInterface *contain = getObject()->getContain();
+	if (contain == nullptr)
+		return;
+
+	Int riderFlags = flags & (DIRECT_CONTROL_ACTIVE | DIRECT_CONTROL_FIRE);
+
+	// weapon selection: the rider's weapons come after ours in the list
+	Int mode = (flags & DIRECT_CONTROL_WEAPON_MASK) >> DIRECT_CONTROL_WEAPON_SHIFT;
+	if (mode != 0)
+	{
+		Int riderIndex = mode - 1 - ownWeaponCount;
+		if (riderIndex < 0)
+			riderFlags &= ~DIRECT_CONTROL_FIRE;	// one of OUR weapons is selected, the rider holds fire
+		else
+			riderFlags |= ((riderIndex + 1) << DIRECT_CONTROL_WEAPON_SHIFT) & DIRECT_CONTROL_WEAPON_MASK;
+	}
+
+	const Object *rider = contain->friend_getRider();
+	if (rider && !rider->isEffectivelyDead() && rider->isKindOf(KINDOF_PORTABLE_STRUCTURE))
+	{
+		AIUpdateInterface *riderAI = const_cast<Object*>(rider)->getAI();
+		if (riderAI && riderAI != this)
+			riderAI->setDirectControl(riderFlags, &m_directControlAim, m_directControlTargetID);
+	}
+}
+
+//-------------------------------------------------------------------------------------------------
+/** Is there room to drive in this direction? Structures, cliffs, water and other ground units block.
+		Friendly units in the way are asked to step aside. */
+Bool AIUpdateInterface::directControlCanDrive(Real dirAngle)
+{
+	Object *obj = getObject();
+	const Coord3D *pos = obj->getPosition();
+	const Real myRadius = obj->getGeometryInfo().getBoundingCircleRadius();
+	Real probe = myRadius + PATHFIND_CELL_SIZE_F;
+	Bool isCrusher = obj->getCrusherLevel() > 0;
+	Int i;
+
+	// ---- terrain / structures: straight ahead and both front "corners"
+	const Real spread[3] = { 0.0f, 0.5f, -0.5f };
+	for (i = 0; i < 3; ++i)
+	{
+		Real a = dirAngle + spread[i];
+		Real d = (i == 0) ? probe : probe * 0.85f;
+		Coord3D p = *pos;
+		p.x += Cos(a) * d;
+		p.y += Sin(a) * d;
+		if (!TheAI->pathfinder()->validMovementPosition(isCrusher, obj->getLayer(), m_locomotorSet, &p))
+			return FALSE;
+	}
+
+	// ---- other ground units
+	const Real dirX = Cos(dirAngle), dirY = Sin(dirAngle);
+	const UnsignedInt now = TheGameLogic->getFrame();
+	const Bool askToYield = (now >= m_directControlNextYieldFrame);
+	Bool blocked = FALSE;
+	Bool madeYieldPath = FALSE;
+
+	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( pos, myRadius * 2.0f + 40.0f, FROM_CENTER_2D );
+	MemoryPoolObjectHolder hold(iter);
+	for (Object *other = iter->first(); other; other = iter->next())
+	{
+		if (other == obj || other->isEffectivelyDead() || other->getContainedBy() != nullptr)
+			continue;
+		if (other->isKindOf(KINDOF_STRUCTURE) || other->isKindOf(KINDOF_PROJECTILE) || other->isAirborneTarget())
+			continue;	// structures are handled by the pathfinder, aircraft fly over us
+		if (other->getAI() == nullptr && !other->isKindOf(KINDOF_IMMOBILE))
+			continue;	// insubstantial stuff
+		if (other->isSignificantlyAboveTerrain())
+			continue;
+		// enemy infantry & co. that we can run over: let the engine's crush logic do its thing
+		if (obj->getRelationship(other) == ENEMIES && obj->canCrushOrSquish(other))
+			continue;
+
+		Real vx = other->getPosition()->x - pos->x;
+		Real vy = other->getPosition()->y - pos->y;
+		Real along = vx * dirX + vy * dirY;
+		if (along <= 0.0f)
+			continue;	// behind us
+		Real lateral = WWMath::Fabs(vx * dirY - vy * dirX);
+		Real otherRadius = other->getGeometryInfo().getBoundingCircleRadius();
+		if (lateral > (myRadius + otherRadius) * 0.8f)
+			continue;	// we'd pass alongside
+		if (along > myRadius + otherRadius + 6.0f)
+			continue;	// not touching yet
+
+		blocked = TRUE;
+
+		// friends step aside (enemies obviously don't)
+		if (askToYield && obj->getRelationship(other) == ALLIES)
+		{
+			AIUpdateInterface *otherAI = other->getAI();
+			if (otherAI && !otherAI->isBusy() && !other->testStatus(OBJECT_STATUS_IS_USING_ABILITY) &&
+					!otherAI->isMovingAwayFrom(obj))
+			{
+				// "move away from unit" works off the requester's path (it clears the cells along it).
+				// We drive without one, so lay down a short path along where we're heading.
+				if (!madeYieldPath)
+				{
+					destroyPath();
+					m_path = newInstance(Path);
+					Coord3D ahead = *pos;
+					Real len = myRadius * 4.0f + 40.0f;
+					ahead.x += dirX * len;
+					ahead.y += dirY * len;
+					ahead.z = TheTerrainLogic->getGroundHeight(ahead.x, ahead.y);
+					// mark optimized first: appendNode then links the "next optimized" chain, which is what
+					// getMoveAwayFromPath walks
+					m_path->markOptimized();
+					m_path->appendNode(pos, obj->getLayer());
+					m_path->appendNode(&ahead, obj->getLayer());
+					madeYieldPath = TRUE;
+				}
+				otherAI->aiMoveAwayFromUnit(obj, CMD_FROM_AI);
+			}
+		}
+	}
+
+	if (blocked && askToYield)
+		m_directControlNextYieldFrame = now + LOGICFRAMES_PER_SECOND / 2;
+
+	return !blocked;
+}
+
+//-------------------------------------------------------------------------------------------------
+UpdateSleepTime AIUpdateInterface::doDirectControl()
+{
+	Object *obj = getObject();
+	const Int flags = m_directControlFlags;
+	const Bool fireHeld = (flags & DIRECT_CONTROL_FIRE) != 0;
+	const Bool isRider = (obj->getContainedBy() != nullptr);
+	const Int weaponMode = (flags & DIRECT_CONTROL_WEAPON_MASK) >> DIRECT_CONTROL_WEAPON_SHIFT;
+
+	// ---------------- target ----------------
+	// If the cursor is over a unit, lock onto it so direct-hit weapons (gattling, rifles...) actually
+	// hit it, instead of shooting the ground under it.
+	Object *target = nullptr;
+	if (m_directControlTargetID != INVALID_ID)
+	{
+		target = TheGameLogic->findObjectByID(m_directControlTargetID);
+		if (target && (target == obj || target->isEffectivelyDead()))
+			target = nullptr;
+	}
+	Coord3D aimPos = target ? *target->getPosition() : m_directControlAim;
+	const Real relAngle = ThePartitionManager->getRelativeAngle2D(obj, &aimPos);
+
+	// do we have any turret at all?
+	Bool hasTurret = FALSE;
+	Int slot;
+	for (slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
+	{
+		if (obj->getWeaponInWeaponSlot((WeaponSlotType)slot) == nullptr)
+			continue;
+		WhichTurretType wt = getWhichTurretForWeaponSlot((WeaponSlotType)slot, nullptr);
+		if (wt != TURRET_INVALID && m_turretAI[wt])
+			hasTurret = TRUE;
+	}
+
+	Int throttle = ((flags & DIRECT_CONTROL_FORWARD) ? 1 : 0) - ((flags & DIRECT_CONTROL_BACK) ? 1 : 0);
+	Int steer    = ((flags & DIRECT_CONTROL_LEFT) ? 1 : 0)    - ((flags & DIRECT_CONTROL_RIGHT) ? 1 : 0);
+
+	// turretless: while firing and not steering by hand, the hull swings towards the cursor on its own
+	Bool autoTurn = FALSE;
+	if (!hasTurret && fireHeld && steer == 0)
+	{
+		Real dx = aimPos.x - obj->getPosition()->x;
+		Real dy = aimPos.y - obj->getPosition()->y;
+		Real r = obj->getGeometryInfo().getBoundingCircleRadius() * 1.5f;
+		if (dx*dx + dy*dy > r*r && WWMath::Fabs(relAngle) > 0.05f)
+			autoTurn = TRUE;
+	}
+
+	// ---------------- deploy-style units (Nuke Cannon...) ----------------
+	Bool wantMove = (throttle != 0) || (steer != 0) || autoTurn;
+	Bool canMove = TRUE, canFire = TRUE, canAimTurret = TRUE;
+	directControlDeployCheck(wantMove, fireHeld, &canMove, &canFire, &canAimTurret);
+
+	// ---------------- hull ----------------
+	if (!isRider && !obj->isKindOf(KINDOF_IMMOBILE))
+	{
+		chooseGoodLocomotorFromCurrentSet();
+		Locomotor *loco = m_curLocomotor;
+		if (loco)
+		{
+			loco->setPhysicsOptions(obj);
+
+			// Normal movement gets its bridge layer from the path. We have no path, so pick the layer
+			// (ground or a bridge deck) closest to where we are, otherwise bridges act like a wall.
+			if (isDoingGroundMovement())
+			{
+				PathfindLayerEnum layer = TheTerrainLogic->getLayerForDestination(obj->getPosition());
+				if (layer != obj->getLayer())
+					TheAI->pathfinder()->updateLayer(obj, layer);
+			}
+
+			const Real heading = obj->getOrientation();
+			const Real STEER_WHILE_DRIVING = 0.35f;	// ~20 degrees: gentle arc
+			const Real STEER_IN_PLACE = 0.6f;
+			Bool moving = FALSE;
+
+			if (!canMove)
+			{
+				throttle = 0;
+				steer = 0;
+				autoTurn = FALSE;
+			}
+			if (throttle < 0 && !loco->canMoveBackwards())
+				throttle = 0;	// this vehicle can't reverse: S works as a brake
+
+			// steering amount: by hand, or towards the cursor when auto-turning
+			Real steerAngle = steer * STEER_WHILE_DRIVING;
+			Real pivotAngle = steer * STEER_IN_PLACE;
+			if (autoTurn)
+			{
+				steerAngle = relAngle;
+				if (steerAngle >  STEER_WHILE_DRIVING) steerAngle =  STEER_WHILE_DRIVING;
+				if (steerAngle < -STEER_WHILE_DRIVING) steerAngle = -STEER_WHILE_DRIVING;
+				pivotAngle = relAngle;
+				if (pivotAngle >  STEER_IN_PLACE) pivotAngle =  STEER_IN_PLACE;
+				if (pivotAngle < -STEER_IN_PLACE) pivotAngle = -STEER_IN_PLACE;
+			}
+
+			// reversing: the engine only starts backing up from a standstill,
+			// so if we're still rolling forward, brake first
+			Bool braking = FALSE;
+			if (throttle < 0)
+			{
+				PhysicsBehavior *phys = obj->getPhysics();
+				if (phys && phys->getForwardSpeed2D() > 0.05f)
+					braking = TRUE;
+			}
+
+			// don't drive into buildings, cliffs, water or other units
+			if (throttle != 0 && !braking)
+			{
+				Real travelAngle = (throttle > 0) ? heading : heading + PI;
+				if (!directControlCanDrive(travelAngle))
+					throttle = 0;
+			}
+
+			if (braking)
+			{
+				loco->locoUpdate_maintainCurrentPosition(obj);
+			}
+			else if (throttle > 0)
+			{
+				Real dirAngle = heading + steerAngle;
+				Coord3D goal = *obj->getPosition();
+				const Real LOOK_AHEAD = 100.0f;
+				goal.x += Cos(dirAngle) * LOOK_AHEAD;
+				goal.y += Sin(dirAngle) * LOOK_AHEAD;
+				goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+				Real speed = loco->getMaxSpeedForCondition(obj->getBodyModule()->getDamageState());
+				Bool blocked = FALSE;
+				// huge "distance to goal" so the locomotor never starts braking for arrival
+				loco->locoUpdate_moveTowardsPosition(obj, goal, 99999.0f, speed, &blocked);
+				moving = TRUE;
+			}
+			else if (throttle < 0)
+			{
+				// Back up. Keep the goal close (< 5 radii): further away the engine
+				// decides to do a three-point turn instead, which made the car shake.
+				Real dirAngle = heading + PI - steerAngle;
+				Real backDist = obj->getGeometryInfo().getMajorRadius() * 4.0f;
+				if (backDist < PATHFIND_CELL_SIZE_F)
+					backDist = PATHFIND_CELL_SIZE_F;
+				Coord3D goal = *obj->getPosition();
+				goal.x += Cos(dirAngle) * backDist;
+				goal.y += Sin(dirAngle) * backDist;
+				goal.z = TheTerrainLogic->getGroundHeight(goal.x, goal.y);
+				Real speed = loco->getMaxSpeedForCondition(obj->getBodyModule()->getDamageState());
+				Bool blocked = FALSE;
+				loco->locoUpdate_moveTowardsPosition(obj, goal, backDist, speed, &blocked);
+				moving = TRUE;
+			}
+			else if (steer != 0 || autoTurn)
+			{
+				// pivot in place
+				loco->locoUpdate_moveTowardsAngle(obj, heading + pivotAngle);
+				moving = TRUE;
+			}
+			else
+			{
+				loco->locoUpdate_maintainCurrentPosition(obj);
+			}
+
+			if (moving)
+				obj->setModelConditionState(MODELCONDITION_MOVING);
+			else
+				obj->clearModelConditionState(MODELCONDITION_MOVING);
+		}
+	}
+
+	// ---------------- turrets ----------------
+	for (Int t = 0; t < MAX_TURRETS; ++t)
+	{
+		TurretAI *turret = m_turretAI[t];
+		if (turret == nullptr || !canAimTurret)
+			continue;
+
+		turret->friend_turnTowardsAngle(relAngle, 1.0f, 0.035f);
+
+		// pitch, same rules as TurretAIAimTurretState
+		if (turret->isAllowsPitch())
+		{
+			Real desiredPitch;
+			if (turret->getFirePitch() > 0)
+			{
+				desiredPitch = turret->getFirePitch();
+			}
+			else
+			{
+				Coord3D v;
+				v.x = aimPos.x - obj->getPosition()->x;
+				v.y = aimPos.y - obj->getPosition()->y;
+				v.z = aimPos.z - obj->getPosition()->z - obj->getGeometryInfo().getMaxHeightAbovePosition() / 2;
+				Real len = v.length();
+				desiredPitch = (len > 0) ? ASin(v.z / len) : 0.0f;
+				if (turret->getGroundUnitPitch() > 0 && (target == nullptr || !target->isAirborneTarget()))
+				{
+					Weapon *w = obj->getCurrentWeapon();
+					Real range = w ? w->getAttackRange(obj) : 1.0f;
+					if (range < 1) range = 1;
+					desiredPitch += turret->getGroundUnitPitch() * (len / range);
+				}
+				if (desiredPitch < turret->getMinPitch())
+					desiredPitch = turret->getMinPitch();
+			}
+			turret->friend_turnTowardsPitch(desiredPitch, 1.0f);
+		}
+	}
+
+	// ---------------- firing: every weapon that is loaded, aimed and can reach ----------------
+	if (fireHeld && canFire && obj->isAbleToAttack())
+	{
+		const Coord3D *pos = obj->getPosition();
+		Real dx = aimPos.x - pos->x;
+		Real dy = aimPos.y - pos->y;
+		Real dist = WWMath::Sqrt(dx*dx + dy*dy);
+
+		Int listIndex = -1;
+		for (slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
+		{
+			Weapon *weapon = obj->getWeaponInWeaponSlot((WeaponSlotType)slot);
+			if (weapon == nullptr || isDirectControlDummyWeapon(weapon))
+				continue;
+			++listIndex;
+			if (weaponMode != 0 && weaponMode - 1 != listIndex)
+				continue;	// not the selected weapon
+			if (weapon->getStatus() != READY_TO_FIRE)
+				continue;
+
+			// aimed?
+			WhichTurretType wt = getWhichTurretForWeaponSlot((WeaponSlotType)slot, nullptr);
+			Bool aligned;
+			if (wt != TURRET_INVALID && m_turretAI[wt])
+				aligned = WWMath::Fabs(normalizeAngle(relAngle - m_turretAI[wt]->getTurretAngle())) < 0.1f;
+			else
+				aligned = WWMath::Fabs(relAngle) < 0.2f;
+			if (!aligned)
+				continue;
+
+			if (target && weapon->estimateWeaponDamage(obj, target) > 0.0f && weapon->isWithinAttackRange(obj, target))
+			{
+				weapon->fireWeapon(obj, target);
+				obj->notifyFiringTrackerShotFired(weapon, target->getID());
+				continue;
+			}
+
+			// ground shot (no target, or the target is out of this weapon's reach)
+			if ((weapon->getAntiMask() & WEAPON_ANTI_GROUND) == 0)
+				continue;	// anti-air only
+			Real minRange = weapon->getTemplate()->getMinimumAttackRange();
+			if (dist < minRange)
+				continue;	// too close: the engine would eat the shot without firing
+
+			Coord3D shot = aimPos;
+			Real range = weapon->getAttackRange(obj);
+			if (dist > range && dist > 0.001f)
+			{
+				// shoot as far as we can in the chosen direction
+				Real k = range / dist;
+				shot.x = pos->x + dx * k;
+				shot.y = pos->y + dy * k;
+			}
+			shot.z = TheTerrainLogic->getGroundHeight(shot.x, shot.y);
+			weapon->fireWeapon(obj, &shot);
+			obj->notifyFiringTrackerShotFired(weapon, INVALID_ID);
+		}
+	}
+
+	// gun platforms riding on us aim and fire with us
+	if (!isRider)
+	{
+		Int ownCount = 0;
+		for (slot = 0; slot < WEAPONSLOT_COUNT; ++slot)
+		{
+			Weapon *w = obj->getWeaponInWeaponSlot((WeaponSlotType)slot);
+			if (w && !isDirectControlDummyWeapon(w))
+				++ownCount;
+		}
+		directControlRiders(flags, ownCount);
+	}
+
+	return UPDATE_SLEEP_NONE;
+}
 
 //-------------------------------------------------------------------------------------------------
 /**

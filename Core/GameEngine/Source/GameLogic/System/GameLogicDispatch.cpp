@@ -495,6 +495,19 @@ void GameLogic::logicMessageDispatcher( GameMessage *msg, void *userData )
 			onEnableRetaliationMode(msg);
 			break;
 		}
+#if RTS_ZEROHOUR
+		case GameMessage::MSG_DIRECT_CONTROL:
+		{
+			Int dcFlags = msg->getArgument( 0 )->integer;
+			ObjectID dcID = msg->getArgument( 1 )->objectID;
+			Coord3D dcAim = msg->getArgument( 2 )->location;
+			ObjectID dcTarget = (msg->getArgumentCount() > 3) ? msg->getArgument( 3 )->objectID : INVALID_ID;
+			Object *dcObj = findObjectByID( dcID );
+			if (dcObj && dcObj->getControllingPlayer() == msgPlayer && dcObj->getAI())
+				dcObj->getAI()->setDirectControl( dcFlags, &dcAim, dcTarget );
+			break;
+		}
+#endif
 		case GameMessage::MSG_DO_WEAPON_AT_LOCATION:
 		{
 			onDoWeaponAtLocation(msg, currentlySelectedGroup);

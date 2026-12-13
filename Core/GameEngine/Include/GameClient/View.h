@@ -72,6 +72,13 @@ enum PickType CPP_11(: Int)
 // ------------------------------------------------------------------------------------------------
 /** The implementation of common view functionality. */
 // ------------------------------------------------------------------------------------------------
+/// How much higher than the INI's MaxCameraHeight the player may zoom out (applies everywhere)
+#if RTS_ZEROHOUR
+#define CAMERA_MAX_HEIGHT_SCALE (1.25f)
+#else
+#define CAMERA_MAX_HEIGHT_SCALE (1.0f)
+#endif
+
 class View : public Snapshot
 {
 
@@ -206,6 +213,8 @@ public:
 	virtual Real getZoom() { return m_zoom; }
 	virtual void setZoom(Real z) { m_zoom = z; }
 	virtual Real getHeightAboveGround() { return m_heightAboveGround; }
+	Real getMaxHeightAboveGround() const { return m_maxHeightAboveGround; }
+	void setMaxHeightAboveGround(Real z) { m_maxHeightAboveGround = z; }
 	virtual void setHeightAboveGround(Real z);
 	virtual void zoom( Real height ); ///< Zoom in/out, closer to the ground, limit to min, or farther away from the ground, limit to max
 	virtual void setZoomToDefault() { m_zoom  = 1.0f; } ///< Set zoom to default value

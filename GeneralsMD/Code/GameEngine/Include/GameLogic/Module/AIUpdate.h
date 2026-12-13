@@ -448,6 +448,23 @@ public:
 	Bool isTurretEnabled( WhichTurretType tur ) const;
 	Bool isTurretInNaturalPosition(WhichTurretType tur) const;
 
+	// Direct (WASD) control of a single vehicle, driven by MSG_DIRECT_CONTROL.
+	enum
+	{
+		DIRECT_CONTROL_ACTIVE		= 0x01,
+		DIRECT_CONTROL_FORWARD	= 0x02,
+		DIRECT_CONTROL_BACK			= 0x04,
+		DIRECT_CONTROL_LEFT			= 0x08,
+		DIRECT_CONTROL_RIGHT		= 0x10,
+		DIRECT_CONTROL_FIRE			= 0x20,
+		// bits 6..8: which weapon fires. 0 = everything that can, 1..3 = the Nth weapon as listed in the
+		// HUD (own non-dummy weapons first, then the gun platform riding on us)
+		DIRECT_CONTROL_WEAPON_SHIFT = 6,
+		DIRECT_CONTROL_WEAPON_MASK	= 0x1C0
+	};
+	void setDirectControl(Int flags, const Coord3D* aimPos, ObjectID targetID = INVALID_ID);
+	Bool isUnderDirectControl() const { return m_directControlActive; }
+
 	// "Planning Mode" -----------------------------------------------------------------------------------
 	Bool queueWaypoint( const Coord3D *pos );				///< add waypoint to end of move list. return true if success, false if queue was full and those the waypoint not added
 	void clearWaypointQueue();								///< reset the waypoint queue to empty
@@ -621,6 +638,12 @@ protected:
 	Real calculateMaxBlockedSpeed(Object *other) const;
 
 	virtual UpdateSleepTime doLocomotor();	// virtual so subclasses can override
+	/// deploy-style units (Nuke Cannon...) must pack before driving and unpack before firing
+	virtual void directControlDeployCheck(Bool wantMove, Bool wantFire, Bool *canMove, Bool *canFire, Bool *canAimTurret)
+	{
+		(void)wantMove; (void)wantFire;
+		*canMove = TRUE; *canFire = TRUE; *canAimTurret = TRUE;
+	}
 	void chooseGoodLocomotorFromCurrentSet();
 
 	void setLastCommandSource( CommandSourceType source );
@@ -802,6 +825,16 @@ private:
 	Bool				m_allowedToChase;						///< Allowed to pursue targets.
 	Bool				m_isInUpdate;								///< If true, we are inside our update method.
 	Bool				m_fixLocoInPostProcess;
+
+	UpdateSleepTime doDirectControl();
+	void directControlRiders(Int flags, Int ownWeaponCount);
+	Bool directControlCanDrive(Real dirAngle);
+	Bool				m_directControlActive;				///< player is driving this unit directly (not saved)
+	Int					m_directControlFlags;
+	Coord3D			m_directControlAim;
+	ObjectID		m_directControlTargetID;
+	UnsignedInt	m_directControlNextYieldFrame;
+	Bool				m_directControlTurretWasEnabled[MAX_TURRETS];
 };
 
 //------------------------------------------------------------------------------------------------------------

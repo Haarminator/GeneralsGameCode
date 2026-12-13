@@ -503,3 +503,48 @@ void DeployStyleAIUpdate::loadPostProcess()
 	AIUpdateInterface::loadPostProcess();
 }
 
+
+//-------------------------------------------------------------------------------------------------
+// Direct (WASD) control: pack before driving, unpack before firing.
+//-------------------------------------------------------------------------------------------------
+void DeployStyleAIUpdate::directControlDeployCheck(Bool wantMove, Bool wantFire, Bool *canMove, Bool *canFire, Bool *canAimTurret)
+{
+	if (wantMove)
+	{
+		switch (m_state)
+		{
+			case READY_TO_ATTACK:
+			case ALIGNING_TURRETS:
+				setMyState( UNDEPLOY );
+				break;
+			case DEPLOY:
+				if (m_frameToWaitForDeploy != 0)
+					setMyState( UNDEPLOY, TRUE );
+				break;
+			default:
+				break;
+		}
+	}
+	else if (wantFire)
+	{
+		switch (m_state)
+		{
+			case READY_TO_MOVE:
+				setMyState( DEPLOY );
+				break;
+			case UNDEPLOY:
+				if (m_frameToWaitForDeploy != 0)
+					setMyState( DEPLOY, TRUE );
+				break;
+			case ALIGNING_TURRETS:
+				setMyState( READY_TO_ATTACK );
+				break;
+			default:
+				break;
+		}
+	}
+
+	*canMove = (m_state == READY_TO_MOVE);
+	*canFire = (m_state == READY_TO_ATTACK);
+	*canAimTurret = !doTurretsFunctionOnlyWhenDeployed() || m_state == READY_TO_ATTACK;
+}

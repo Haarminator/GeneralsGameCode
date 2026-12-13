@@ -106,6 +106,9 @@ public:
 	void setMyState( DeployStateTypes StateID, Bool reverseDeploy = FALSE );
 
 protected:
+	virtual void directControlDeployCheck(Bool wantMove, Bool wantFire, Bool *canMove, Bool *canFire, Bool *canAimTurret) override;
+
+protected:
 
 	DeployStateTypes				m_state;
 	UnsignedInt							m_frameToWaitForDeploy;

@@ -205,6 +205,7 @@ set(GAMEENGINE_SRC
     Include/GameClient/LanguageFilter.h
     Include/GameClient/Line2D.h
     Include/GameClient/LoadScreen.h
+    Include/GameClient/DirectControlXlat.h
     Include/GameClient/LookAtXlat.h
     Include/GameClient/MapUtil.h
     Include/GameClient/MessageBox.h
@@ -832,6 +833,7 @@ set(GAMEENGINE_SRC
     Source/GameClient/MessageStream/GUICommandTranslator.cpp
     Source/GameClient/MessageStream/HintSpy.cpp
     Source/GameClient/MessageStream/HotKey.cpp
+    Source/GameClient/MessageStream/DirectControlXlat.cpp
     Source/GameClient/MessageStream/LookAtXlat.cpp
     Source/GameClient/MessageStream/MetaEvent.cpp
     Source/GameClient/MessageStream/PlaceEventTranslator.cpp

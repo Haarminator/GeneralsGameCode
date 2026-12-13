@@ -406,6 +406,7 @@ void Player::init(const PlayerTemplate* pt)
 	m_listInScoreScreen = TRUE;
 
 	m_unitsShouldHunt = FALSE;
+	m_testBuildMode = FALSE;
 
 #if defined(RTS_DEBUG)
 	m_DEMO_ignorePrereqs = FALSE;

@@ -1566,6 +1566,8 @@ Int ThingTemplate::calcCostToBuild( const Player* player) const
 {
 	if (!player)
 		return 0;
+	if (player->isTestBuildMode())
+		return 0;
 
 	// changePercent format is "-.2 equals 20% cheaper"
 	Real factionModifier = 1 + player->getProductionCostChangePercent( getName() );
@@ -1592,6 +1594,8 @@ Int ThingTemplate::calcTimeToBuild( const Player* player) const
 		buildTime = 1;
 	}
 #endif
+	if( player->isTestBuildMode() )
+		return 1;
 
 	// Adjust build time based on energy supply.
 

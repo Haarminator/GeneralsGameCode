@@ -63,6 +63,7 @@
 #include "GameClient/GameWindowID.h"
 #include "GameClient/GUICallbacks.h"
 #include "GameClient/InGameUI.h"
+#include "GameClient/DirectControlXlat.h"
 #include "GameClient/VideoPlayer.h"
 #include "GameClient/Mouse.h"
 #include "GameClient/GadgetStaticText.h"
@@ -3792,6 +3793,10 @@ void InGameUI::postWindowDraw()
 //-------------------------------------------------------------------------------------------------
 void InGameUI::postDraw()
 {
+	// direct (WASD) control HUD: range rings, reload bars, crosshair
+	if (TheDirectControl)
+		TheDirectControl->drawHUD();
+
 
 	// render our display strings for the messages if on
 	if( m_messagesOn )
