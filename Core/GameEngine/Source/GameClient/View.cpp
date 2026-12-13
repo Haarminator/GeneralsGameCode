@@ -96,7 +96,7 @@ void View::init()
 	m_zoomLimited = TRUE;
 
 	m_zoom = 1.0f;
-	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight;
+	m_maxHeightAboveGround = TheGlobalData->m_maxCameraHeight * CAMERA_MAX_HEIGHT_SCALE;
 	m_minHeightAboveGround = TheGlobalData->m_minCameraHeight;
 	m_okToAdjustHeight = FALSE;
 

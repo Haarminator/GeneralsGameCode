@@ -1221,6 +1221,7 @@ void AIUpdateInterface::setDirectControl(Int flags, const Coord3D* aimPos, Objec
 			if (m_turretAI[i])
 				m_turretAI[i]->setTurretEnabled(m_directControlTurretWasEnabled[i]);
 		}
+		destroyPath();
 		setLocomotorGoalNone();
 		obj->clearModelConditionState(MODELCONDITION_MOVING);
 		m_directControlActive = FALSE;
@@ -1289,6 +1290,7 @@ Bool AIUpdateInterface::directControlCanDrive(Real dirAngle)
 	const UnsignedInt now = TheGameLogic->getFrame();
 	const Bool askToYield = (now >= m_directControlNextYieldFrame);
 	Bool blocked = FALSE;
+	Bool madeYieldPath = FALSE;
 
 	ObjectIterator *iter = ThePartitionManager->iterateObjectsInRange( pos, myRadius * 2.0f + 40.0f, FROM_CENTER_2D );
 	MemoryPoolObjectHolder hold(iter);
@@ -1327,6 +1329,24 @@ Bool AIUpdateInterface::directControlCanDrive(Real dirAngle)
 			if (otherAI && !otherAI->isBusy() && !other->testStatus(OBJECT_STATUS_IS_USING_ABILITY) &&
 					!otherAI->isMovingAwayFrom(obj))
 			{
+				// "move away from unit" works off the requester's path (it clears the cells along it).
+				// We drive without one, so lay down a short path along where we're heading.
+				if (!madeYieldPath)
+				{
+					destroyPath();
+					m_path = newInstance(Path);
+					Coord3D ahead = *pos;
+					Real len = myRadius * 4.0f + 40.0f;
+					ahead.x += dirX * len;
+					ahead.y += dirY * len;
+					ahead.z = TheTerrainLogic->getGroundHeight(ahead.x, ahead.y);
+					// mark optimized first: appendNode then links the "next optimized" chain, which is what
+					// getMoveAwayFromPath walks
+					m_path->markOptimized();
+					m_path->appendNode(pos, obj->getLayer());
+					m_path->appendNode(&ahead, obj->getLayer());
+					madeYieldPath = TRUE;
+				}
 				otherAI->aiMoveAwayFromUnit(obj, CMD_FROM_AI);
 			}
 		}

@@ -72,6 +72,13 @@ enum PickType CPP_11(: Int)
 // ------------------------------------------------------------------------------------------------
 /** The implementation of common view functionality. */
 // ------------------------------------------------------------------------------------------------
+/// How much higher than the INI's MaxCameraHeight the player may zoom out (applies everywhere)
+#if RTS_ZEROHOUR
+#define CAMERA_MAX_HEIGHT_SCALE (1.25f)
+#else
+#define CAMERA_MAX_HEIGHT_SCALE (1.0f)
+#endif
+
 class View : public Snapshot
 {
 

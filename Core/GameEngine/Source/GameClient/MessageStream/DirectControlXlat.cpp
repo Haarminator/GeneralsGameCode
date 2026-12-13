@@ -221,11 +221,11 @@ void DirectControlTranslator::tryEnter()
 
 	if (TheTacticalView)
 	{
-		// 25% more height than normal max zoom, so long range guns (Inferno...) can see their targets
+		// 10% more height than the (already raised) max zoom, so long range guns (Inferno...) can see their targets
 		m_savedMaxCameraHeight = TheTacticalView->getMaxHeightAboveGround();
 		m_savedCameraHeight = TheTacticalView->getHeightAboveGround();
-		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight * 1.25f );
-		TheTacticalView->setHeightAboveGround( m_savedMaxCameraHeight * 1.25f );
+		TheTacticalView->setMaxHeightAboveGround( m_savedMaxCameraHeight * 1.10f );
+		TheTacticalView->setHeightAboveGround( m_savedMaxCameraHeight * 1.10f );
 		Coord3D p = *obj->getPosition();
 		TheTacticalView->lookAt( &p );
 	}
