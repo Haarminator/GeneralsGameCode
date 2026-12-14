@@ -301,15 +301,15 @@ static void saveState()
 	}
 
 	prefs.setInt( "ArmyCount", (Int)s_state.armies.size() );
-	for( size_t i = 0; i < s_state.armies.size(); ++i )
+	for( size_t a = 0; a < s_state.armies.size(); ++a )
 	{
 		AsciiString key;
-		key.format( "Army%dFaction", (Int)i );
-		prefs.setInt( key, s_state.armies[i].faction );
-		key.format( "Army%dRegion", (Int)i );
-		prefs.setInt( key, s_state.armies[i].region );
-		key.format( "Army%dMoved", (Int)i );
-		prefs.setBool( key, s_state.armies[i].moved );
+		key.format( "Army%dFaction", (Int)a );
+		prefs.setInt( key, s_state.armies[a].faction );
+		key.format( "Army%dRegion", (Int)a );
+		prefs.setInt( key, s_state.armies[a].region );
+		key.format( "Army%dMoved", (Int)a );
+		prefs.setBool( key, s_state.armies[a].moved );
 	}
 
 	prefs.write();
