@@ -35,6 +35,8 @@
 #include "GameClient/GameWindowManager.h"
 
 // PUBLIC FUNCTIONS ///////////////////////////////////////////////////////////////////////////////
+WindowLayoutCodeBuilderFunc TheWindowLayoutCodeBuilder = nullptr;
+
 //-------------------------------------------------------------------------------------------------
 //-------------------------------------------------------------------------------------------------
 WindowLayout::WindowLayout()
@@ -192,6 +194,12 @@ Bool WindowLayout::load( AsciiString filename )
 	// sanity
 	if( filename.isEmpty() )
 		return FALSE;
+
+	if( TheWindowLayoutCodeBuilder && TheWindowLayoutCodeBuilder( this, filename ) )
+	{
+		m_filenameString = filename;
+		return TRUE;
+	}
 
 	//
 	// when we create new windows they are always placed on the top

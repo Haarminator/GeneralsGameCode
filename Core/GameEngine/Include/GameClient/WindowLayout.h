@@ -43,6 +43,11 @@ typedef void (*WindowLayoutInitFunc)( WindowLayout *layout, void *userData );
 typedef void (*WindowLayoutUpdateFunc)( WindowLayout *layout, void *userData );
 typedef void (*WindowLayoutShutdownFunc)( WindowLayout *layout, void *userData );
 
+// TheSuperHackers @feature Lets game code build a shell screen in code instead of loading it from a .wnd file.
+// The builder returns TRUE when it built the layout for this filename, FALSE to fall back to the .wnd file.
+typedef Bool (*WindowLayoutCodeBuilderFunc)( WindowLayout *layout, AsciiString filename );
+extern WindowLayoutCodeBuilderFunc TheWindowLayoutCodeBuilder;
+
 //-------------------------------------------------------------------------------------------------
 /** The representation of a screen layout loaded from a .wnd layout
 	* script file */

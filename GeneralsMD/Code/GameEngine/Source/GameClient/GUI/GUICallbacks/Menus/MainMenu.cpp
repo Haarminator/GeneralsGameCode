@@ -73,6 +73,8 @@
 #include "GameNetwork/GameSpy/MainMenuUtils.h"
 
 #include "GameClient/InGameUI.h"
+#include "GameClient/GadgetPushButton.h"
+#include "GameClient/GlobalCampaign.h"
 
 
 // PRIVATE DATA ///////////////////////////////////////////////////////////////////////////////////
@@ -90,6 +92,7 @@ enum
 };
 
 static Bool raiseMessageBoxes = TRUE;
+static GameWindow *buttonGlobalCampaign = nullptr;
 static Bool campaignSelected = FALSE;
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
 static NameKeyType campaignID = NAMEKEY_INVALID;
@@ -554,6 +557,25 @@ void MainMenuInit( WindowLayout *layout, void *userData )
 																									 180, 26,
 																									 &instData, nullptr, TRUE );
 #endif
+
+	// Global campaign button, made in code because it is not in MainMenu.wnd.
+	{
+		const NameKeyType globalCampaignID = TheNameKeyGenerator->nameToKey( "MainMenu.wnd:ButtonGlobalCampaign" );
+		buttonGlobalCampaign = TheWindowManager->winGetWindowFromId( parentMainMenu, globalCampaignID );
+		if( buttonGlobalCampaign == nullptr )
+		{
+			WinInstanceData globalCampaignData;
+			globalCampaignData.init();
+			BitSet( globalCampaignData.m_style, GWS_PUSH_BUTTON | GWS_MOUSE_TRACK );
+			buttonGlobalCampaign = TheWindowManager->gogoGadgetPushButton( parentMainMenu,
+																										 WIN_STATUS_ENABLED,
+																										 25, 15,
+																										 220, 30,
+																										 &globalCampaignData, nullptr, TRUE );
+			buttonGlobalCampaign->winSetWindowId( globalCampaignID );
+			GadgetButtonSetText( buttonGlobalCampaign, UnicodeString( L"Global Campaign" ) );
+		}
+	}
 
 	initLabelVersion();
 
@@ -1255,6 +1277,12 @@ WindowMsgHandledType MainMenuSystem( GameWindow *window, UnsignedInt msg,
 
 			if(buttonPushed)
 				break;
+			if( control != nullptr && control == buttonGlobalCampaign )
+			{
+				buttonPushed = TRUE;
+				GlobalCampaignOpen();
+				break;
+			}
 #if defined(RTS_DEBUG) || defined RTS_PROFILE_LEGACY
 			if( control == buttonCampaign )
 			{

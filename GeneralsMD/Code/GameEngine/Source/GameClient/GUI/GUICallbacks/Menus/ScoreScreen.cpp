@@ -101,6 +101,7 @@
 #include "GameNetwork/GameSpy/PersistentStorageThread.h"
 #include "GameClient/InGameUI.h"
 #include "GameClient/ChallengeGenerals.h"
+#include "GameClient/GlobalCampaign.h"
 
 #include <Utility/algorithm_adapter.h>
 
@@ -688,6 +689,7 @@ WindowMsgHandledType ScoreScreenSystem( GameWindow *window, UnsignedInt msg,
 void initSkirmish()
 {
 	screenType = SCORESCREEN_SKIRMISH;
+	GlobalCampaignOnBattleEnded( TheVictoryConditions->isLocalAlliedVictory() );
 	grabMultiPlayerInfo();
 	if (textEntryChat)
 		textEntryChat->winHide(TRUE);
