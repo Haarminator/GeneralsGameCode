@@ -114,6 +114,10 @@ enum { BORDER_COUNT = ARRAY_SIZE(s_borders) };
 /// Chance in percent that an AI token attacks when it stands next to an enemy region.
 static const Int AI_ATTACK_CHANCE = 70;
 
+/// Game speed of campaign battles. The skirmish speed slider goes up to 60 and defaults to 30;
+/// campaign battles run at 75% of the maximum.
+static const Int CAMPAIGN_BATTLE_FPS = 45;
+
 static const char *const SAVE_FILE_NAME = "GlobalCampaign.ini";
 
 // ------------------------------------------------------------------------------------------------
@@ -648,7 +652,7 @@ static void launchBattle()
 	msg->appendIntegerArgument( GAME_SKIRMISH );
 	msg->appendIntegerArgument( DIFFICULTY_NORMAL );
 	msg->appendIntegerArgument( 0 );
-	msg->appendIntegerArgument( 30 );	// normal game speed
+	msg->appendIntegerArgument( CAMPAIGN_BATTLE_FPS );
 }
 
 /// Applies the result of a battle we launched. Runs when the campaign screen comes back.

@@ -182,6 +182,7 @@ set(GAMEENGINE_SRC
 #    Include/GameClient/GameWindowTransitions.h
 #    Include/GameClient/GlobalLanguage.h
     Include/GameClient/GlobalCampaign.h
+    Include/GameClient/TestCheatXlat.h
 #    Include/GameClient/GraphDraw.h
     Include/GameClient/GUICallbacks.h
 #    Include/GameClient/GUICommandTranslator.h
@@ -687,6 +688,7 @@ set(GAMEENGINE_SRC
 #    Source/GameClient/Eva.cpp
 #    Source/GameClient/FXList.cpp
     Source/GameClient/GameClient.cpp
+    Source/GameClient/MessageStream/TestCheatXlat.cpp
 #    Source/GameClient/GameClientDispatch.cpp
 #    Source/GameClient/GameText.cpp
 #    Source/GameClient/GlobalLanguage.cpp
