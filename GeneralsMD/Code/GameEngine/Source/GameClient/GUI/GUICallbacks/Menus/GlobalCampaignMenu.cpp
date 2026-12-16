@@ -17,17 +17,25 @@
 */
 
 // FILE: GlobalCampaignMenu.cpp ///////////////////////////////////////////////////////////////////
-// Desc: The simplest possible turn based global campaign.
+// Desc: Turn based global campaign on a map of Europe.
 //
-//  * Europe is split into regions, each owned by USA, China or GLA.
+//  * Europe is split into provinces, each owned by USA, China, GLA or nobody (decorative).
 //  * Every faction has army tokens. On its turn a faction may move each token once,
-//    to a neighbouring region.
-//  * Moving into an own region is free. Moving into an enemy region is an attack:
+//    to a neighbouring province.
+//  * Moving into an own province is free. Moving into an enemy province is an attack:
 //    the player fights it as a normal skirmish battle against the AI, the winner keeps
-//    the region. Battles between two AI factions are decided by a coin flip.
-//  * Attacker wins: region changes owner, the defending tokens there are destroyed and
+//    the province. Battles between two AI factions are decided by a coin flip.
+//  * Attacker wins: province changes owner, the defending tokens there are destroyed and
 //    the attacking token moves in. Attacker loses: the attacking token is destroyed.
-//  * The player wins by owning every region and loses with no regions or no tokens left.
+//  * The player wins by owning every playable province and loses with no provinces or no
+//    tokens left.
+//
+//  Data files (in the game folder):
+//    Data\GlobalCampaign\Provinces.ini       - names, positions and land neighbours
+//    Data\GlobalCampaign\ProvinceMap.bin     - one byte per map pixel: province id under it
+//    Data\GlobalCampaign\StartConditions.ini - owners, armies, sea links and battle settings
+//    Data\INI\MappedImages\HandCreated\GlobalCampaignProvinces.ini + Art\Textures\gcprovinces.tga
+//                                            - one sprite per province, tinted by owner
 //
 //  The state is saved after every change to GlobalCampaign.ini in the user data folder.
 //  The screen is built in code (no .wnd file), see TheWindowLayoutCodeBuilder.
@@ -35,6 +43,7 @@
 
 #include "PreRTS.h"	// This must go first in EVERY cpp file in the GameEngine
 
+#include "Common/FileSystem.h"
 #include "Common/GlobalData.h"
 #include "Common/MessageStream.h"
 #include "Common/MultiplayerSettings.h"
@@ -42,28 +51,37 @@
 #include "Common/PlayerTemplate.h"
 #include "Common/RandomValue.h"
 #include "Common/UserPreferences.h"
+#include "Common/file.h"
 #include "GameClient/Display.h"
+#include "GameClient/DisplayString.h"
+#include "GameClient/DisplayStringManager.h"
 #include "GameClient/Gadget.h"
 #include "GameClient/GadgetPushButton.h"
 #include "GameClient/GadgetStaticText.h"
 #include "GameClient/GameWindowManager.h"
 #include "GameClient/GlobalCampaign.h"
+#include "GameClient/Image.h"
 #include "GameClient/MapUtil.h"
+#include "GameClient/Mouse.h"
 #include "GameClient/Shell.h"
 #include "GameClient/WindowLayout.h"
 #include "GameLogic/GameLogic.h"
 #include "GameNetwork/GameInfo.h"
 
+#include <map>
 #include <vector>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 // ------------------------------------------------------------------------------------------------
-// Static campaign data
+// Factions
 // ------------------------------------------------------------------------------------------------
 
 enum
 {
+	FACTION_NONE = -1,
 	FACTION_USA,
 	FACTION_CHINA,
 	FACTION_GLA,
@@ -71,54 +89,52 @@ enum
 };
 
 static const char *const s_factionTemplate[FACTION_COUNT] = { "FactionAmerica", "FactionChina", "FactionGLA" };
+static const char *const s_factionKey[FACTION_COUNT] = { "USA", "China", "GLA" };
 static const WideChar *const s_factionName[FACTION_COUNT] = { L"USA", L"China", L"GLA" };
 // Index into the multiplayer color list (Multiplayer.ini): 1 = red, 2 = blue, 3 = green.
 static const Int s_factionColorIndex[FACTION_COUNT] = { 2, 1, 3 };
 
-struct RegionDef
-{
-	const WideChar *name;
-	Real x, y;				///< button center, 0..1 of the map area
-	Int startOwner;
-	Int startArmies;
-};
-
-static const RegionDef s_regions[] =
-{
-	{ L"Britain",      0.14f, 0.22f, FACTION_USA,   0 },	// 0
-	{ L"France",       0.24f, 0.48f, FACTION_USA,   1 },	// 1
-	{ L"Benelux",      0.33f, 0.31f, FACTION_USA,   0 },	// 2
-	{ L"Germany",      0.44f, 0.36f, FACTION_USA,   1 },	// 3
-	{ L"Italy",        0.44f, 0.64f, FACTION_USA,   1 },	// 4
-	{ L"Scandinavia",  0.50f, 0.08f, FACTION_CHINA, 0 },	// 5
-	{ L"Poland",       0.58f, 0.30f, FACTION_CHINA, 1 },	// 6
-	{ L"Balkans",      0.60f, 0.60f, FACTION_GLA,   1 },	// 7
-	{ L"Russia",       0.84f, 0.18f, FACTION_CHINA, 1 },	// 8
-	{ L"Ukraine",      0.78f, 0.42f, FACTION_CHINA, 1 },	// 9
-	{ L"Iberia",       0.10f, 0.74f, FACTION_GLA,   0 },	// 10
-	{ L"Turkey",       0.84f, 0.70f, FACTION_GLA,   1 },	// 11
-	{ L"North Africa", 0.36f, 0.90f, FACTION_GLA,   1 },	// 12
-};
-
-enum { REGION_COUNT = ARRAY_SIZE(s_regions) };
-
-static const Int s_borders[][2] =
-{
-	{ 0, 1 }, { 0, 2 }, { 1, 2 }, { 1, 3 }, { 1, 4 }, { 1, 10 }, { 2, 3 }, { 3, 4 },
-	{ 3, 5 }, { 3, 6 }, { 4, 7 }, { 4, 12 }, { 5, 6 }, { 5, 8 }, { 6, 7 }, { 6, 8 },
-	{ 6, 9 }, { 7, 9 }, { 7, 11 }, { 8, 9 }, { 9, 11 }, { 10, 12 }, { 11, 12 },
-};
-
-enum { BORDER_COUNT = ARRAY_SIZE(s_borders) };
-
-/// Chance in percent that an AI token attacks when it stands next to an enemy region.
-static const Int AI_ATTACK_CHANCE = 70;
-
-/// Game speed of campaign battles. The skirmish speed slider goes up to 60 and defaults to 30;
-/// campaign battles run at 75% of the maximum.
-static const Int CAMPAIGN_BATTLE_FPS = 45;
-
 static const char *const SAVE_FILE_NAME = "GlobalCampaign.ini";
+static const char *const PROVINCES_FILE = "Data\\GlobalCampaign\\Provinces.ini";
+static const char *const PROVINCE_MAP_FILE = "Data\\GlobalCampaign\\ProvinceMap.bin";
+static const char *const START_FILE = "Data\\GlobalCampaign\\StartConditions.ini";
+static const Int SAVE_VERSION = 2;
+
+// ------------------------------------------------------------------------------------------------
+// Map data (loaded from the data files)
+// ------------------------------------------------------------------------------------------------
+
+struct ProvinceDef
+{
+	UnicodeString name;
+	Int centerX, centerY;		///< map pixels
+	Int left, top;				///< sprite position, map pixels
+	std::vector<Int> neighbors;
+	const Image *image;
+};
+
+/// Index = province id. Entry 0 is unused.
+static std::vector<ProvinceDef> s_provinces;
+static Int s_provinceCount = 0;
+static Int s_mapPixelWidth = 0;
+static Int s_mapPixelHeight = 0;
+static std::vector<UnsignedByte> s_provinceMap;
+static std::vector< std::pair<Int, Int> > s_links;	///< sea crossings from StartConditions.ini
+static Bool s_dataLoaded = FALSE;
+static UnicodeString s_dataError;
+
+struct StartConfig
+{
+	Int aiAttackChance;
+	Int battleFPS;
+	SlotState aiSlot;
+	Int startingCash;
+	std::vector<Int> owner;		///< index = province id
+	std::vector<Int> armies;
+	std::map<Int, AsciiString> maps;
+};
+
+static StartConfig s_config;
 
 // ------------------------------------------------------------------------------------------------
 // Campaign state
@@ -138,7 +154,7 @@ struct CampaignState
 	Bool playerWon;
 	Int playerFaction;
 	Int turn;
-	Int owner[REGION_COUNT];
+	std::vector<Int> owner;		///< index = province id, FACTION_NONE = decorative
 	std::vector<Army> armies;
 
 	Bool aiTurn;			///< the AI factions are moving
@@ -147,7 +163,7 @@ struct CampaignState
 	Bool battlePending;		///< a battle is waiting for the player to press "To battle!"
 	Bool battlePlayerAttacks;
 	Int battleArmy;			///< index into armies of the attacking token
-	Int battleTarget;		///< region being attacked
+	Int battleTarget;		///< province being attacked
 };
 
 static CampaignState s_state;
@@ -160,7 +176,7 @@ static Bool s_battleWon = FALSE;
 static Int s_selectedRegion = -1;
 static Bool s_choosingFaction = FALSE;
 
-enum { LOG_LINES = 8 };
+enum { LOG_LINES = 10 };
 static std::vector<UnicodeString> s_log;
 
 // ------------------------------------------------------------------------------------------------
@@ -168,9 +184,9 @@ static std::vector<UnicodeString> s_log;
 // ------------------------------------------------------------------------------------------------
 
 static GameWindow *s_parent = nullptr;
-static GameWindow *s_regionButton[REGION_COUNT];
 static GameWindow *s_titleText = nullptr;
 static GameWindow *s_statusText = nullptr;
+static GameWindow *s_hoverText = nullptr;
 static GameWindow *s_logText[LOG_LINES];
 static GameWindow *s_buttonEndTurn = nullptr;
 static GameWindow *s_buttonBattle = nullptr;
@@ -179,8 +195,331 @@ static GameWindow *s_buttonNew = nullptr;
 static GameWindow *s_buttonBack = nullptr;
 static GameWindow *s_buttonFaction[FACTION_COUNT];
 
-static Int s_mapLeft, s_mapTop, s_mapWidth, s_mapHeight;
-static Int s_regionButtonWidth, s_regionButtonHeight;
+static Int s_areaLeft, s_areaTop, s_areaWidth, s_areaHeight;	///< screen rect reserved for the map
+static Real s_mapScale = 1.0f;
+static Int s_mapX0 = 0, s_mapY0 = 0;							///< screen position of map pixel 0,0
+
+static std::vector<DisplayString *> s_armyStrings;	///< index = province id
+static std::vector<Int> s_armyStringCount;
+static GameFont *s_markerFont = nullptr;
+static Int s_hoverRegion = -1;
+
+// ------------------------------------------------------------------------------------------------
+// Text helpers
+// ------------------------------------------------------------------------------------------------
+
+static UnicodeString utf8ToUnicode( const char *s )
+{
+	UnicodeString out;
+	const unsigned char *p = (const unsigned char *)s;
+	while( *p )
+	{
+		UnsignedInt c = *p++;
+		if( c >= 0xC0 && c < 0xE0 && (*p & 0xC0) == 0x80 )
+		{
+			c = ((c & 0x1F) << 6) | (*p++ & 0x3F);
+		}
+		else if( c >= 0xE0 && c < 0xF0 && (p[0] & 0xC0) == 0x80 && (p[1] & 0xC0) == 0x80 )
+		{
+			c = ((c & 0x0F) << 12) | ((p[0] & 0x3F) << 6) | (p[1] & 0x3F);
+			p += 2;
+		}
+		else if( c >= 0x80 )
+		{
+			c = '?';
+		}
+		out.concat( (WideChar)c );
+	}
+	return out;
+}
+
+static void trimInPlace( char *s )
+{
+	size_t len = strlen( s );
+	while( len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t' || s[len - 1] == '\r' || s[len - 1] == '\n') )
+		s[--len] = 0;
+	size_t start = 0;
+	while( s[start] == ' ' || s[start] == '\t' )
+		++start;
+	if( start > 0 )
+		memmove( s, s + start, len - start + 1 );
+}
+
+/// Reads a text file through the game file system and returns its lines without comments.
+static Bool readLines( const char *path, std::vector<AsciiString> &lines )
+{
+	File *file = TheFileSystem->openFile( path, File::READ | File::BINARY );
+	if( file == nullptr )
+		return FALSE;
+	const Int size = file->size();
+	char *buffer = file->readEntireAndClose();
+	if( buffer == nullptr )
+		return FALSE;
+
+	std::vector<char> line;
+	for( Int i = 0; i <= size; ++i )
+	{
+		const char c = (i < size) ? buffer[i] : '\n';
+		if( c != '\n' )
+		{
+			line.push_back( c );
+			continue;
+		}
+		line.push_back( 0 );
+		char *text = &line[0];
+		char *comment = strchr( text, ';' );
+		if( comment )
+			*comment = 0;
+		trimInPlace( text );
+		if( text[0] )
+			lines.push_back( AsciiString( text ) );
+		line.clear();
+	}
+	delete[] buffer;
+	return TRUE;
+}
+
+/// Splits "Key = Value" and returns FALSE when there is no '='.
+static Bool splitKeyValue( const AsciiString &line, AsciiString &key, AsciiString &value )
+{
+	const char *s = line.str();
+	const char *eq = strchr( s, '=' );
+	if( eq == nullptr )
+		return FALSE;
+	char keyBuf[128];
+	size_t keyLen = (size_t)(eq - s);
+	if( keyLen >= sizeof(keyBuf) )
+		keyLen = sizeof(keyBuf) - 1;
+	memcpy( keyBuf, s, keyLen );
+	keyBuf[keyLen] = 0;
+	trimInPlace( keyBuf );
+	key = keyBuf;
+
+	std::vector<char> valueBuf( strlen( eq + 1 ) + 1 );
+	strcpy( &valueBuf[0], eq + 1 );
+	trimInPlace( &valueBuf[0] );
+	value = &valueBuf[0];
+	return TRUE;
+}
+
+static Int parseFaction( const char *s )
+{
+	for( Int f = 0; f < FACTION_COUNT; ++f )
+		if( _stricmp( s, s_factionKey[f] ) == 0 )
+			return f;
+	return FACTION_NONE;
+}
+
+// ------------------------------------------------------------------------------------------------
+// Data loading
+// ------------------------------------------------------------------------------------------------
+
+static Bool isValidProvince( Int id )
+{
+	return id >= 1 && id <= s_provinceCount;
+}
+
+static void addNeighbor( Int a, Int b )
+{
+	if( !isValidProvince( a ) || !isValidProvince( b ) || a == b )
+		return;
+	std::vector<Int> &list = s_provinces[a].neighbors;
+	for( size_t i = 0; i < list.size(); ++i )
+		if( list[i] == b )
+			return;
+	list.push_back( b );
+}
+
+static Bool loadProvinces()
+{
+	std::vector<AsciiString> lines;
+	if( !readLines( PROVINCES_FILE, lines ) )
+		return FALSE;
+
+	s_provinces.clear();
+	s_provinces.resize( 1 );
+	for( size_t i = 0; i < lines.size(); ++i )
+	{
+		AsciiString key, value;
+		if( !splitKeyValue( lines[i], key, value ) )
+			continue;
+
+		if( key.compareNoCase( "MapSize" ) == 0 )
+		{
+			sscanf( value.str(), "%d %d", &s_mapPixelWidth, &s_mapPixelHeight );
+			continue;
+		}
+		if( key.compareNoCase( "Province" ) != 0 )
+			continue;
+
+		// ID | Name | X Y | Left Top | neighbours
+		std::vector<char> buf( value.getLength() + 1 );
+		strcpy( &buf[0], value.str() );
+		char *fields[5] = { nullptr, nullptr, nullptr, nullptr, nullptr };
+		Int fieldCount = 0;
+		char *cursor = &buf[0];
+		while( fieldCount < 5 )
+		{
+			fields[fieldCount++] = cursor;
+			char *bar = strchr( cursor, '|' );
+			if( bar == nullptr )
+				break;
+			*bar = 0;
+			cursor = bar + 1;
+		}
+		if( fieldCount < 4 )
+			continue;
+		for( Int f = 0; f < fieldCount; ++f )
+			trimInPlace( fields[f] );
+
+		const Int id = atoi( fields[0] );
+		if( id < 1 || id > 255 )
+			continue;
+		if( (Int)s_provinces.size() <= id )
+			s_provinces.resize( id + 1 );
+
+		ProvinceDef &def = s_provinces[id];
+		def.name = utf8ToUnicode( fields[1] );
+		def.centerX = def.centerY = def.left = def.top = 0;
+		sscanf( fields[2], "%d %d", &def.centerX, &def.centerY );
+		sscanf( fields[3], "%d %d", &def.left, &def.top );
+		def.neighbors.clear();
+		if( fieldCount >= 5 )
+		{
+			char *p = fields[4];
+			while( *p )
+			{
+				char *end = nullptr;
+				const long n = strtol( p, &end, 10 );
+				if( end == p )
+					break;
+				def.neighbors.push_back( (Int)n );
+				p = end;
+			}
+		}
+		AsciiString imageName;
+		imageName.format( "GCProv%03d", id );
+		def.image = TheMappedImageCollection ? TheMappedImageCollection->findImageByName( imageName ) : nullptr;
+	}
+	s_provinceCount = (Int)s_provinces.size() - 1;
+	return s_provinceCount > 0 && s_mapPixelWidth > 0 && s_mapPixelHeight > 0;
+}
+
+static Bool loadProvinceMap()
+{
+	File *file = TheFileSystem->openFile( PROVINCE_MAP_FILE, File::READ | File::BINARY );
+	if( file == nullptr )
+		return FALSE;
+	const Int size = file->size();
+	char *buffer = file->readEntireAndClose();
+	if( buffer == nullptr )
+		return FALSE;
+	const Bool ok = (size == s_mapPixelWidth * s_mapPixelHeight);
+	if( ok )
+		s_provinceMap.assign( (UnsignedByte *)buffer, (UnsignedByte *)buffer + size );
+	delete[] buffer;
+	return ok;
+}
+
+/// Reads StartConditions.ini. Settings and sea links are used live; owners and armies only by a new campaign.
+static void loadStartConditions()
+{
+	s_config.aiAttackChance = 70;
+	s_config.battleFPS = 45;
+	s_config.aiSlot = SLOT_MED_AI;
+	s_config.startingCash = 0;
+	s_config.owner.assign( s_provinceCount + 1, FACTION_NONE );
+	s_config.armies.assign( s_provinceCount + 1, 0 );
+	s_config.maps.clear();
+	s_links.clear();
+
+	std::vector<AsciiString> lines;
+	if( !readLines( START_FILE, lines ) )
+		return;
+
+	for( size_t i = 0; i < lines.size(); ++i )
+	{
+		AsciiString key, value;
+		if( !splitKeyValue( lines[i], key, value ) )
+			continue;
+		const char *v = value.str();
+
+		if( key.compareNoCase( "AIAttackChance" ) == 0 )
+			s_config.aiAttackChance = atoi( v );
+		else if( key.compareNoCase( "BattleFPS" ) == 0 )
+			s_config.battleFPS = atoi( v );
+		else if( key.compareNoCase( "StartingCash" ) == 0 )
+			s_config.startingCash = atoi( v );
+		else if( key.compareNoCase( "AIDifficulty" ) == 0 )
+		{
+			if( _stricmp( v, "Easy" ) == 0 )
+				s_config.aiSlot = SLOT_EASY_AI;
+			else if( _stricmp( v, "Hard" ) == 0 || _stricmp( v, "Brutal" ) == 0 )
+				s_config.aiSlot = SLOT_BRUTAL_AI;
+			else
+				s_config.aiSlot = SLOT_MED_AI;
+		}
+		else if( key.compareNoCase( "Link" ) == 0 )
+		{
+			Int a = 0, b = 0;
+			if( sscanf( v, "%d %d", &a, &b ) == 2 && isValidProvince( a ) && isValidProvince( b ) )
+				s_links.push_back( std::make_pair( a, b ) );
+		}
+		else if( key.compareNoCase( "Map" ) == 0 )
+		{
+			char *end = nullptr;
+			const Int id = (Int)strtol( v, &end, 10 );
+			if( isValidProvince( id ) && end != v )
+			{
+				while( *end == ' ' || *end == '\t' )
+					++end;
+				AsciiString mapName( end );
+				mapName.toLower();
+				s_config.maps[id] = mapName;
+			}
+		}
+		else if( key.compareNoCase( "Province" ) == 0 )
+		{
+			Int id = 0, armies = 0;
+			char ownerBuf[32] = { 0 };
+			if( sscanf( v, "%d %31s %d", &id, ownerBuf, &armies ) >= 2 && isValidProvince( id ) )
+			{
+				s_config.owner[id] = parseFaction( ownerBuf );
+				s_config.armies[id] = (s_config.owner[id] == FACTION_NONE) ? 0 : armies;
+			}
+		}
+	}
+
+	if( s_config.battleFPS < 15 )
+		s_config.battleFPS = 15;
+	if( s_config.battleFPS > 1000 )
+		s_config.battleFPS = 1000;
+}
+
+static void loadCampaignData()
+{
+	s_dataLoaded = TRUE;
+	s_dataError.clear();
+
+	if( !loadProvinces() )
+	{
+		s_dataError = UnicodeString( L"Missing Data\\GlobalCampaign\\Provinces.ini. Copy the campaign data into the game folder." );
+		s_provinceCount = 0;
+		return;
+	}
+	if( !loadProvinceMap() )
+	{
+		s_dataError = UnicodeString( L"Missing or wrong Data\\GlobalCampaign\\ProvinceMap.bin. Copy the campaign data into the game folder." );
+		s_provinceCount = 0;
+		return;
+	}
+	loadStartConditions();
+	for( size_t i = 0; i < s_links.size(); ++i )
+	{
+		addNeighbor( s_links[i].first, s_links[i].second );
+		addNeighbor( s_links[i].second, s_links[i].first );
+	}
+}
 
 // ------------------------------------------------------------------------------------------------
 // Helpers
@@ -193,19 +532,34 @@ static Int randomInt( Int range )
 
 static Bool areNeighbors( Int a, Int b )
 {
-	for( Int i = 0; i < BORDER_COUNT; ++i )
-	{
-		if( (s_borders[i][0] == a && s_borders[i][1] == b) || (s_borders[i][0] == b && s_borders[i][1] == a) )
+	if( !isValidProvince( a ) || !isValidProvince( b ) )
+		return FALSE;
+	const std::vector<Int> &list = s_provinces[a].neighbors;
+	for( size_t i = 0; i < list.size(); ++i )
+		if( list[i] == b )
 			return TRUE;
-	}
 	return FALSE;
+}
+
+static Bool isPlayable( Int region )
+{
+	return isValidProvince( region ) && s_state.owner[region] != FACTION_NONE;
 }
 
 static Int countRegions( Int faction )
 {
 	Int count = 0;
-	for( Int i = 0; i < REGION_COUNT; ++i )
+	for( Int i = 1; i <= s_provinceCount; ++i )
 		if( s_state.owner[i] == faction )
+			++count;
+	return count;
+}
+
+static Int countPlayableRegions()
+{
+	Int count = 0;
+	for( Int i = 1; i <= s_provinceCount; ++i )
+		if( s_state.owner[i] != FACTION_NONE )
 			++count;
 	return count;
 }
@@ -227,6 +581,15 @@ static Int countArmies( Int faction, Int region = -1, Bool onlyReady = FALSE )
 	return count;
 }
 
+static Int countArmiesIn( Int region )
+{
+	Int count = 0;
+	for( size_t i = 0; i < s_state.armies.size(); ++i )
+		if( s_state.armies[i].region == region )
+			++count;
+	return count;
+}
+
 static Int findReadyArmy( Int faction, Int region )
 {
 	for( size_t i = 0; i < s_state.armies.size(); ++i )
@@ -241,6 +604,16 @@ static Int findReadyArmy( Int faction, Int region )
 static Int aiFaction( Int aiIndex )
 {
 	return (s_state.playerFaction + 1 + aiIndex) % FACTION_COUNT;
+}
+
+static const WideChar *provinceName( Int region )
+{
+	return isValidProvince( region ) ? s_provinces[region].name.str() : L"?";
+}
+
+static const WideChar *ownerName( Int faction )
+{
+	return (faction >= 0 && faction < FACTION_COUNT) ? s_factionName[faction] : L"nobody";
 }
 
 static void addLog( const UnicodeString &line )
@@ -268,10 +641,10 @@ static Int findPlayerTemplateIndex( Int faction )
 static void saveState()
 {
 	UserPreferences prefs;
-	prefs.load( SAVE_FILE_NAME );	// keeps hand made keys, like RegionNMap overrides
+	prefs.load( SAVE_FILE_NAME );
 
 	// drop the old tokens, their count may have shrunk
-	for( Int i = 0; i < 1000; ++i )
+	for( Int i = 0; i < 100000; ++i )
 	{
 		AsciiString key;
 		key.format( "Army%dFaction", i );
@@ -284,7 +657,8 @@ static void saveState()
 		prefs.erase( key );
 	}
 
-	prefs.setInt( "Version", 1 );
+	prefs.setInt( "Version", SAVE_VERSION );
+	prefs.setInt( "ProvinceCount", s_provinceCount );
 	prefs.setBool( "Active", s_state.active );
 	prefs.setBool( "GameOver", s_state.gameOver );
 	prefs.setBool( "PlayerWon", s_state.playerWon );
@@ -297,7 +671,7 @@ static void saveState()
 	prefs.setInt( "BattleArmy", s_state.battleArmy );
 	prefs.setInt( "BattleTarget", s_state.battleTarget );
 
-	for( Int r = 0; r < REGION_COUNT; ++r )
+	for( Int r = 1; r <= s_provinceCount; ++r )
 	{
 		AsciiString key;
 		key.format( "Region%dOwner", r );
@@ -322,10 +696,14 @@ static void saveState()
 static void loadState()
 {
 	s_state.active = FALSE;
+	s_state.owner.assign( s_provinceCount + 1, FACTION_NONE );
+	s_state.armies.clear();
 
 	UserPreferences prefs;
 	if( !prefs.load( SAVE_FILE_NAME ) )
 		return;
+	if( prefs.getInt( "Version", 0 ) != SAVE_VERSION || prefs.getInt( "ProvinceCount", 0 ) != s_provinceCount )
+		return;	// a save of an older map: start over
 
 	s_state.active = prefs.getBool( "Active", FALSE );
 	s_state.gameOver = prefs.getBool( "GameOver", FALSE );
@@ -342,18 +720,17 @@ static void loadState()
 	if( s_state.playerFaction < 0 || s_state.playerFaction >= FACTION_COUNT )
 		s_state.playerFaction = FACTION_USA;
 
-	for( Int r = 0; r < REGION_COUNT; ++r )
+	for( Int r = 1; r <= s_provinceCount; ++r )
 	{
 		AsciiString key;
 		key.format( "Region%dOwner", r );
-		Int owner = prefs.getInt( key, s_regions[r].startOwner );
-		if( owner < 0 || owner >= FACTION_COUNT )
-			owner = s_regions[r].startOwner;
+		Int owner = prefs.getInt( key, FACTION_NONE );
+		if( owner < FACTION_NONE || owner >= FACTION_COUNT )
+			owner = FACTION_NONE;
 		s_state.owner[r] = owner;
 	}
 
-	s_state.armies.clear();
-	Int armyCount = prefs.getInt( "ArmyCount", 0 );
+	const Int armyCount = prefs.getInt( "ArmyCount", 0 );
 	for( Int i = 0; i < armyCount; ++i )
 	{
 		Army army;
@@ -364,7 +741,7 @@ static void loadState()
 		army.region = prefs.getInt( key, -1 );
 		key.format( "Army%dMoved", i );
 		army.moved = prefs.getBool( key, FALSE );
-		if( army.faction < 0 || army.faction >= FACTION_COUNT || army.region < 0 || army.region >= REGION_COUNT )
+		if( army.faction < 0 || army.faction >= FACTION_COUNT || !isValidProvince( army.region ) )
 			continue;
 		s_state.armies.push_back( army );
 	}
@@ -372,8 +749,7 @@ static void loadState()
 	if( s_state.battlePending )
 	{
 		const Bool armyOk = s_state.battleArmy >= 0 && s_state.battleArmy < (Int)s_state.armies.size();
-		const Bool targetOk = s_state.battleTarget >= 0 && s_state.battleTarget < REGION_COUNT;
-		if( !armyOk || !targetOk )
+		if( !armyOk || !isPlayable( s_state.battleTarget ) )
 			s_state.battlePending = FALSE;
 	}
 }
@@ -391,15 +767,16 @@ static void startNewCampaign( Int playerFaction )
 	s_state.battlePlayerAttacks = FALSE;
 	s_state.battleArmy = -1;
 	s_state.battleTarget = -1;
+	s_state.owner.assign( s_provinceCount + 1, FACTION_NONE );
 	s_state.armies.clear();
 
-	for( Int r = 0; r < REGION_COUNT; ++r )
+	for( Int r = 1; r <= s_provinceCount; ++r )
 	{
-		s_state.owner[r] = s_regions[r].startOwner;
-		for( Int a = 0; a < s_regions[r].startArmies; ++a )
+		s_state.owner[r] = s_config.owner[r];
+		for( Int a = 0; a < s_config.armies[r]; ++a )
 		{
 			Army army;
-			army.faction = s_regions[r].startOwner;
+			army.faction = s_config.owner[r];
 			army.region = r;
 			army.moved = FALSE;
 			s_state.armies.push_back( army );
@@ -418,18 +795,14 @@ static void startNewCampaign( Int playerFaction )
 // Maps
 // ------------------------------------------------------------------------------------------------
 
-/// Returns the map file to fight over a region on. "Region<N>Map = maps\...\x.map" in the ini overrides it.
+/// Returns the map file to fight over a province on. "Map = <id> <path>" in StartConditions.ini overrides it.
 static AsciiString getMapForRegion( Int region )
 {
 	TheMapCache->updateCache();
 
-	UserPreferences prefs;
-	prefs.load( SAVE_FILE_NAME );
-	AsciiString key;
-	key.format( "Region%dMap", region );
-	AsciiString overrideMap = prefs.getAsciiString( key, AsciiString::TheEmptyString );
-	if( overrideMap.isNotEmpty() && TheMapCache->findMap( overrideMap ) )
-		return overrideMap;
+	std::map<Int, AsciiString>::const_iterator fixed = s_config.maps.find( region );
+	if( fixed != s_config.maps.end() && TheMapCache->findMap( fixed->second ) )
+		return fixed->second;
 
 	std::vector<AsciiString> pool;
 	for( MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it )
@@ -440,11 +813,11 @@ static AsciiString getMapForRegion( Int region )
 	}
 	if( pool.empty() )
 	{
-		for( MapCache::const_iterator it = TheMapCache->begin(); it != TheMapCache->end(); ++it )
+		for( MapCache::const_iterator it2 = TheMapCache->begin(); it2 != TheMapCache->end(); ++it2 )
 		{
-			const MapMetaData &md = it->second;
+			const MapMetaData &md = it2->second;
 			if( md.m_isMultiplayer && md.m_numPlayers >= 2 )
-				pool.push_back( it->first );
+				pool.push_back( it2->first );
 		}
 	}
 	if( pool.empty() )
@@ -463,7 +836,7 @@ static void checkGameOver()
 		return;
 
 	const Int player = s_state.playerFaction;
-	if( countRegions( player ) == REGION_COUNT )
+	if( countRegions( player ) == countPlayableRegions() )
 	{
 		s_state.gameOver = TRUE;
 		s_state.playerWon = TRUE;
@@ -477,19 +850,18 @@ static void checkGameOver()
 	}
 }
 
-/// Applies the outcome of an attack by token armyIndex on region target.
+/// Applies the outcome of an attack by token armyIndex on province target.
 static void resolveAttack( Int armyIndex, Int target, Bool attackerWon )
 {
 	const Int attacker = s_state.armies[armyIndex].faction;
 	const Int defender = s_state.owner[target];
-	const Int origin = s_state.armies[armyIndex].region;
 
 	UnicodeString line;
 	if( attackerWon )
 	{
-		line.format( L"%ls took %ls from %ls.", s_factionName[attacker], s_regions[target].name, s_factionName[defender] );
+		line.format( L"%ls took %ls from %ls.", s_factionName[attacker], provinceName( target ), ownerName( defender ) );
 
-		// the defending tokens in the region are destroyed; erase from the back so indices stay valid
+		// the defending tokens in the province are destroyed; erase from the back so indices stay valid
 		for( Int i = (Int)s_state.armies.size() - 1; i >= 0; --i )
 		{
 			if( s_state.armies[i].region == target && s_state.armies[i].faction == defender )
@@ -503,7 +875,7 @@ static void resolveAttack( Int armyIndex, Int target, Bool attackerWon )
 		s_state.armies[armyIndex].region = target;
 		s_state.armies[armyIndex].moved = TRUE;
 
-		if( countRegions( defender ) == 0 )
+		if( defender != FACTION_NONE && countRegions( defender ) == 0 )
 		{
 			addLog( line );
 			line.format( L"%ls is wiped off the map!", s_factionName[defender] );
@@ -511,7 +883,7 @@ static void resolveAttack( Int armyIndex, Int target, Bool attackerWon )
 	}
 	else
 	{
-		line.format( L"%ls failed to take %ls from %ls.", s_factionName[attacker], s_regions[target].name, s_regions[origin].name );
+		line.format( L"%ls failed to take %ls from %ls.", s_factionName[attacker], provinceName( target ), ownerName( defender ) );
 		s_state.armies.erase( s_state.armies.begin() + armyIndex );
 	}
 	addLog( line );
@@ -541,11 +913,11 @@ static void runAiTurn()
 
 		// next token of this faction that has not moved yet
 		Int armyIndex = -1;
-		for( size_t i = 0; i < s_state.armies.size(); ++i )
+		for( size_t j = 0; j < s_state.armies.size(); ++j )
 		{
-			if( s_state.armies[i].faction == faction && !s_state.armies[i].moved )
+			if( s_state.armies[j].faction == faction && !s_state.armies[j].moved )
 			{
-				armyIndex = (Int)i;
+				armyIndex = (Int)j;
 				break;
 			}
 		}
@@ -559,11 +931,15 @@ static void runAiTurn()
 		army.moved = TRUE;
 
 		std::vector<Int> enemyNeighbors;
-		for( Int r = 0; r < REGION_COUNT; ++r )
-			if( s_state.owner[r] != faction && areNeighbors( army.region, r ) )
+		const std::vector<Int> &neighbors = s_provinces[army.region].neighbors;
+		for( size_t n = 0; n < neighbors.size(); ++n )
+		{
+			const Int r = neighbors[n];
+			if( isPlayable( r ) && s_state.owner[r] != faction )
 				enemyNeighbors.push_back( r );
+		}
 
-		if( enemyNeighbors.empty() || randomInt( 100 ) >= AI_ATTACK_CHANCE )
+		if( enemyNeighbors.empty() || randomInt( 100 ) >= s_config.aiAttackChance )
 			continue;
 
 		const Int target = enemyNeighbors[ randomInt( (Int)enemyNeighbors.size() ) ];
@@ -574,7 +950,7 @@ static void runAiTurn()
 			s_state.battleArmy = armyIndex;
 			s_state.battleTarget = target;
 			UnicodeString line;
-			line.format( L"%ls attacks your %ls!", s_factionName[faction], s_regions[target].name );
+			line.format( L"%ls attacks your %ls!", s_factionName[faction], provinceName( target ) );
 			addLog( line );
 		}
 		else
@@ -597,6 +973,8 @@ static void launchBattle()
 
 	const Int target = s_state.battleTarget;
 	const Int enemy = s_state.battlePlayerAttacks ? s_state.owner[target] : s_state.armies[s_state.battleArmy].faction;
+	if( enemy < 0 || enemy >= FACTION_COUNT )
+		return;
 
 	AsciiString mapName = getMapForRegion( target );
 	const MapMetaData *md = mapName.isNotEmpty() ? TheMapCache->findMap( mapName ) : nullptr;
@@ -627,13 +1005,19 @@ static void launchBattle()
 	TheSkirmishGameInfo->setSlot( 0, playerSlot );
 
 	GameSlot aiSlot;
-	aiSlot.setState( SLOT_MED_AI );
+	aiSlot.setState( s_config.aiSlot );
 	aiSlot.setPlayerTemplate( findPlayerTemplateIndex( enemy ) );
 	aiSlot.setColor( s_factionColorIndex[enemy] );
 	TheSkirmishGameInfo->setSlot( 1, aiSlot );
 
+	Money startingCash = TheMultiplayerSettings->getDefaultStartingMoney();
+	if( s_config.startingCash > 0 )
+	{
+		startingCash.setStartingCash( (UnsignedInt)s_config.startingCash );
+	}
+
 	TheSkirmishGameInfo->setSeed( (Int)time( nullptr ) );
-	TheSkirmishGameInfo->setStartingCash( TheMultiplayerSettings->getDefaultStartingMoney() );
+	TheSkirmishGameInfo->setStartingCash( startingCash );
 	TheSkirmishGameInfo->setSuperweaponRestriction( 0 );
 	TheSkirmishGameInfo->setMap( mapName );
 	TheSkirmishGameInfo->setMapCRC( md->m_CRC );
@@ -652,7 +1036,7 @@ static void launchBattle()
 	msg->appendIntegerArgument( GAME_SKIRMISH );
 	msg->appendIntegerArgument( DIFFICULTY_NORMAL );
 	msg->appendIntegerArgument( 0 );
-	msg->appendIntegerArgument( CAMPAIGN_BATTLE_FPS );
+	msg->appendIntegerArgument( s_config.battleFPS );
 }
 
 /// Applies the result of a battle we launched. Runs when the campaign screen comes back.
@@ -690,21 +1074,52 @@ void GlobalCampaignOnBattleEnded( Bool localPlayerWon )
 // UI
 // ------------------------------------------------------------------------------------------------
 
-static Color factionColor( Int faction, Bool bright )
+static Color factionColor( Int faction, Int boost )
 {
-	const UnsignedByte boost = bright ? 70 : 0;
+	Int r, g, b;
 	switch( faction )
 	{
-		case FACTION_USA:   return GameMakeColor( 30 + boost, 60 + boost, 170 + boost / 2, 255 );
-		case FACTION_CHINA: return GameMakeColor( 170 + boost / 2, 30 + boost, 30 + boost, 255 );
-		default:            return GameMakeColor( 40 + boost, 130 + boost, 40 + boost, 255 );
+		case FACTION_USA:   r = 45;  g = 80;  b = 175; break;
+		case FACTION_CHINA: r = 175; g = 45;  b = 45;  break;
+		case FACTION_GLA:   r = 55;  g = 140; b = 55;  break;
+		default:            r = 95;  g = 95;  b = 95;  break;
 	}
+	r = std::max( 0, std::min( 255, r + boost ) );
+	g = std::max( 0, std::min( 255, g + boost ) );
+	b = std::max( 0, std::min( 255, b + boost ) );
+	return GameMakeColor( (UnsignedByte)r, (UnsignedByte)g, (UnsignedByte)b, 255 );
 }
 
-static void regionCenter( Int region, Int *x, Int *y )
+static Int toScreenX( Int mapX ) { return s_mapX0 + (Int)(mapX * s_mapScale); }
+static Int toScreenY( Int mapY ) { return s_mapY0 + (Int)(mapY * s_mapScale); }
+
+/// Province under a screen position, or -1.
+static Int provinceAtScreen( Int x, Int y )
 {
-	*x = s_mapLeft + (Int)(s_regions[region].x * s_mapWidth);
-	*y = s_mapTop + (Int)(s_regions[region].y * s_mapHeight);
+	if( s_provinceMap.empty() || s_mapScale <= 0.0f )
+		return -1;
+	const Int mx = (Int)((x - s_mapX0) / s_mapScale);
+	const Int my = (Int)((y - s_mapY0) / s_mapScale);
+	if( x < s_mapX0 || y < s_mapY0 || mx >= s_mapPixelWidth || my >= s_mapPixelHeight )
+		return -1;
+	const Int id = s_provinceMap[ my * s_mapPixelWidth + mx ];
+	return isValidProvince( id ) ? id : -1;
+}
+
+static void updateHoverText()
+{
+	if( s_hoverText == nullptr )
+		return;
+	UnicodeString text;
+	if( isValidProvince( s_hoverRegion ) && s_state.active && !s_choosingFaction )
+	{
+		const Int owner = s_state.owner[s_hoverRegion];
+		if( owner == FACTION_NONE )
+			text.format( L"%ls  -  not in play yet", provinceName( s_hoverRegion ) );
+		else
+			text.format( L"%ls  -  %ls  -  armies: %d", provinceName( s_hoverRegion ), s_factionName[owner], countArmiesIn( s_hoverRegion ) );
+	}
+	GadgetStaticTextSetText( s_hoverText, text );
 }
 
 static void refreshUI()
@@ -712,49 +1127,26 @@ static void refreshUI()
 	if( s_parent == nullptr )
 		return;
 
-	const Bool showMap = s_state.active && !s_choosingFaction;
+	const Bool haveData = s_dataError.isEmpty();
+	const Bool showMap = haveData && s_state.active && !s_choosingFaction;
 	const Int player = s_state.playerFaction;
 
-	for( Int r = 0; r < REGION_COUNT; ++r )
-	{
-		GameWindow *button = s_regionButton[r];
-		button->winHide( !showMap );
-		if( !showMap )
-			continue;
-
-		const Int owner = s_state.owner[r];
-		const Int armies = countArmies( owner, r );
-		UnicodeString text;
-		if( owner == player && countArmies( player, r, TRUE ) > 0 )
-			text.format( L"%ls [%d] *", s_regions[r].name, armies );
-		else if( armies > 0 )
-			text.format( L"%ls [%d]", s_regions[r].name, armies );
-		else
-			text.format( L"%ls", s_regions[r].name );
-		GadgetButtonSetText( button, text );
-
-		const Bool selected = (r == s_selectedRegion);
-		const Bool isTarget = s_state.battlePending && r == s_state.battleTarget;
-		GadgetButtonSetEnabledColor( button, factionColor( owner, selected ) );
-		GadgetButtonSetHiliteColor( button, factionColor( owner, TRUE ) );
-		const Color border = (selected || isTarget) ? GameMakeColor( 255, 255, 0, 255 ) : GameMakeColor( 200, 200, 200, 255 );
-		GadgetButtonSetEnabledBorderColor( button, border );
-		GadgetButtonSetHiliteBorderColor( button, GameMakeColor( 255, 255, 255, 255 ) );
-	}
-
 	for( Int f = 0; f < FACTION_COUNT; ++f )
-		s_buttonFaction[f]->winHide( showMap );
+		s_buttonFaction[f]->winHide( !haveData || showMap );
 
 	UnicodeString title;
 	if( showMap )
-		title.format( L"GLOBAL CAMPAIGN  -  Turn %d  -  You are %ls", s_state.turn, s_factionName[player] );
+		title.format( L"GLOBAL CAMPAIGN  -  Turn %d  -  You are %ls  -  %d / %d provinces",
+			s_state.turn, s_factionName[player], countRegions( player ), countPlayableRegions() );
 	else
-		title = UnicodeString( L"GLOBAL CAMPAIGN  -  Choose your faction" );
+		title = UnicodeString( L"GLOBAL CAMPAIGN" );
 	GadgetStaticTextSetText( s_titleText, title );
 
 	UnicodeString status;
-	if( !showMap )
-		status = UnicodeString( L"Pick a side. Your progress is saved to GlobalCampaign.ini after every move." );
+	if( !haveData )
+		status = s_dataError;
+	else if( !showMap )
+		status = UnicodeString( L"Choose your faction. Start conditions come from Data\\GlobalCampaign\\StartConditions.ini." );
 	else if( s_state.gameOver )
 		status = s_state.playerWon ? UnicodeString( L"VICTORY! Europe is yours. Start a new campaign to play again." )
 			: UnicodeString( L"DEFEAT. Start a new campaign to try again." );
@@ -762,17 +1154,19 @@ static void refreshUI()
 	{
 		const Int target = s_state.battleTarget;
 		if( s_state.battlePlayerAttacks )
-			status.format( L"Attack %ls (%ls) from %ls? Press To battle! or Cancel.", s_regions[target].name,
-				s_factionName[s_state.owner[target]], s_regions[s_state.armies[s_state.battleArmy].region].name );
+			status.format( L"Attack %ls (%ls) from %ls? Press To battle! or Cancel.", provinceName( target ),
+				ownerName( s_state.owner[target] ), provinceName( s_state.armies[s_state.battleArmy].region ) );
 		else
 			status.format( L"%ls attacks your %ls! Press To battle! to defend it.",
-				s_factionName[s_state.armies[s_state.battleArmy].faction], s_regions[target].name );
+				s_factionName[s_state.armies[s_state.battleArmy].faction], provinceName( target ) );
 	}
-	else if( s_selectedRegion >= 0 )
-		status.format( L"Army in %ls selected. Click a neighbouring region to move or attack.", s_regions[s_selectedRegion].name );
+	else if( isValidProvince( s_selectedRegion ) )
+		status.format( L"Army in %ls selected. Click a highlighted neighbour to move or attack. Right click cancels.", provinceName( s_selectedRegion ) );
 	else
-		status = UnicodeString( L"Click your region marked * to pick an army. End turn when done." );
+		status = UnicodeString( L"Click your province with a yellow marker to pick an army. End turn when done." );
 	GadgetStaticTextSetText( s_statusText, status );
+
+	updateHoverText();
 
 	for( Int i = 0; i < LOG_LINES; ++i )
 	{
@@ -790,24 +1184,21 @@ static void refreshUI()
 
 static void onRegionClicked( Int region )
 {
-	if( s_state.gameOver || s_state.battlePending || s_state.aiTurn )
+	if( s_state.gameOver || s_state.battlePending || s_state.aiTurn || !isValidProvince( region ) )
 		return;
 
 	const Int player = s_state.playerFaction;
+	const Bool canPick = (s_state.owner[region] == player && findReadyArmy( player, region ) >= 0);
 
-	if( s_selectedRegion < 0 || region == s_selectedRegion )
+	if( !isValidProvince( s_selectedRegion ) || region == s_selectedRegion )
 	{
-		if( region == s_selectedRegion )
-			s_selectedRegion = -1;
-		else if( s_state.owner[region] == player && findReadyArmy( player, region ) >= 0 )
-			s_selectedRegion = region;
+		s_selectedRegion = (region == s_selectedRegion || !canPick) ? -1 : region;
 		return;
 	}
 
-	if( !areNeighbors( s_selectedRegion, region ) )
+	if( !areNeighbors( s_selectedRegion, region ) || !isPlayable( region ) )
 	{
-		// pick another army instead
-		s_selectedRegion = (s_state.owner[region] == player && findReadyArmy( player, region ) >= 0) ? region : -1;
+		s_selectedRegion = canPick ? region : -1;	// pick another army instead
 		return;
 	}
 
@@ -841,23 +1232,138 @@ static void onEndTurn()
 	runAiTurn();
 }
 
+static void drawProvince( Int id, Color color )
+{
+	const ProvinceDef &def = s_provinces[id];
+	if( def.image == nullptr )
+		return;
+	const Int x1 = toScreenX( def.left );
+	const Int y1 = toScreenY( def.top );
+	const Int x2 = toScreenX( def.left + def.image->getImageWidth() );
+	const Int y2 = toScreenY( def.top + def.image->getImageHeight() );
+	TheDisplay->drawImage( def.image, x1, y1, x2, y2, color );
+}
+
+static void drawArmyMarker( Int id )
+{
+	const Int count = countArmiesIn( id );
+	if( count <= 0 )
+		return;
+
+	const Int owner = s_state.owner[id];
+	const Bool ready = (owner == s_state.playerFaction) && countArmies( owner, id, TRUE ) > 0 && !s_state.aiTurn;
+
+	DisplayString *ds = (id < (Int)s_armyStrings.size()) ? s_armyStrings[id] : nullptr;
+	if( ds && s_armyStringCount[id] != count )
+	{
+		UnicodeString text;
+		text.format( L"%d", count );
+		ds->setText( text );
+		s_armyStringCount[id] = count;
+	}
+
+	Int textW = 8, textH = 12;
+	if( ds )
+		ds->getSize( &textW, &textH );
+	const Int w = std::max( textW + 8, 16 );
+	const Int h = std::max( textH + 2, 14 );
+	const Int x = toScreenX( s_provinces[id].centerX ) - w / 2;
+	const Int y = toScreenY( s_provinces[id].centerY ) - h / 2;
+
+	TheDisplay->drawFillRect( x, y, w, h, factionColor( owner, -20 ) );
+	const Color border = ready ? GameMakeColor( 255, 230, 0, 255 ) : GameMakeColor( 230, 230, 230, 255 );
+	TheDisplay->drawOpenRect( x, y, w, h, ready ? 2.0f : 1.0f, border );
+	if( ds )
+		ds->draw( x + (w - textW) / 2, y + (h - textH) / 2, GameMakeColor( 255, 255, 255, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+}
+
 static void drawCampaignBackground( GameWindow *window, WinInstanceData *instData )
 {
 	Int width, height;
 	window->winGetSize( &width, &height );
 	TheDisplay->drawFillRect( 0, 0, width, height, GameMakeColor( 12, 16, 24, 255 ) );
-	TheDisplay->drawOpenRect( s_mapLeft, s_mapTop, s_mapWidth, s_mapHeight, 1.0f, GameMakeColor( 70, 80, 100, 255 ) );
 
-	if( !s_state.active || s_choosingFaction )
+	if( !s_dataError.isEmpty() || !s_state.active || s_choosingFaction )
 		return;
 
-	for( Int i = 0; i < BORDER_COUNT; ++i )
+	// sea
+	const Int mapW = (Int)(s_mapPixelWidth * s_mapScale);
+	const Int mapH = (Int)(s_mapPixelHeight * s_mapScale);
+	TheDisplay->drawFillRect( s_mapX0, s_mapY0, mapW, mapH, GameMakeColor( 22, 34, 52, 255 ) );
+
+	// hover
+	const MouseIO *mouse = TheMouse ? TheMouse->getMouseStatus() : nullptr;
+	const Int hover = mouse ? provinceAtScreen( mouse->pos.x, mouse->pos.y ) : -1;
+	if( hover != s_hoverRegion )
 	{
-		Int x1, y1, x2, y2;
-		regionCenter( s_borders[i][0], &x1, &y1 );
-		regionCenter( s_borders[i][1], &x2, &y2 );
-		TheDisplay->drawLine( x1, y1, x2, y2, 2.0f, GameMakeColor( 120, 120, 140, 255 ) );
+		s_hoverRegion = hover;
+		updateHoverText();
 	}
+
+	// provinces
+	for( Int id = 1; id <= s_provinceCount; ++id )
+	{
+		const Int owner = s_state.owner[id];
+		Int boost = 0;
+		if( id == s_hoverRegion && owner != FACTION_NONE )
+			boost += 35;
+		if( isValidProvince( s_selectedRegion ) )
+		{
+			if( id == s_selectedRegion )
+				boost += 70;
+			else if( isPlayable( id ) && areNeighbors( s_selectedRegion, id ) )
+				boost += 45;
+		}
+		Color color = factionColor( owner, boost );
+		if( s_state.battlePending && id == s_state.battleTarget )
+			color = GameMakeColor( 230, 190, 40, 255 );
+		drawProvince( id, color );
+	}
+
+	// sea crossings
+	for( size_t i = 0; i < s_links.size(); ++i )
+	{
+		const ProvinceDef &a = s_provinces[s_links[i].first];
+		const ProvinceDef &b = s_provinces[s_links[i].second];
+		TheDisplay->drawLine( toScreenX( a.centerX ), toScreenY( a.centerY ), toScreenX( b.centerX ), toScreenY( b.centerY ),
+			2.0f, GameMakeColor( 200, 200, 220, 200 ) );
+	}
+
+	// armies
+	for( Int armyId = 1; armyId <= s_provinceCount; ++armyId )
+		drawArmyMarker( armyId );
+}
+
+static WindowMsgHandledType campaignInput( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
+{
+	switch( msg )
+	{
+		case GWM_LEFT_DOWN:
+		case GWM_RIGHT_DOWN:
+			return MSG_HANDLED;
+
+		case GWM_LEFT_UP:
+		{
+			const Int x = (Int)LOLONGTOSHORT( mData1 );
+			const Int y = (Int)HILONGTOSHORT( mData1 );
+			const Int id = provinceAtScreen( x, y );
+			if( id > 0 && s_state.active && !s_choosingFaction )
+			{
+				onRegionClicked( id );
+				refreshUI();
+			}
+			return MSG_HANDLED;
+		}
+
+		case GWM_RIGHT_UP:
+			s_selectedRegion = -1;
+			refreshUI();
+			return MSG_HANDLED;
+
+		default:
+			break;
+	}
+	return MSG_IGNORED;
 }
 
 static WindowMsgHandledType campaignSystem( GameWindow *window, UnsignedInt msg, WindowMsgData mData1, WindowMsgData mData2 )
@@ -868,8 +1374,15 @@ static WindowMsgHandledType campaignSystem( GameWindow *window, UnsignedInt msg,
 			return MSG_HANDLED;
 
 		case GWM_DESTROY:
+		{
+			for( size_t i = 0; i < s_armyStrings.size(); ++i )
+				if( s_armyStrings[i] )
+					TheDisplayStringManager->freeDisplayString( s_armyStrings[i] );
+			s_armyStrings.clear();
+			s_armyStringCount.clear();
 			s_parent = nullptr;
 			return MSG_HANDLED;
+		}
 
 		case GWM_INPUT_FOCUS:
 			if( mData1 == TRUE )
@@ -880,15 +1393,6 @@ static WindowMsgHandledType campaignSystem( GameWindow *window, UnsignedInt msg,
 		{
 			GameWindow *control = (GameWindow *)mData1;
 
-			for( Int r = 0; r < REGION_COUNT; ++r )
-			{
-				if( control == s_regionButton[r] )
-				{
-					onRegionClicked( r );
-					refreshUI();
-					return MSG_HANDLED;
-				}
-			}
 			for( Int f = 0; f < FACTION_COUNT; ++f )
 			{
 				if( control == s_buttonFaction[f] )
@@ -932,7 +1436,10 @@ static WindowMsgHandledType campaignSystem( GameWindow *window, UnsignedInt msg,
 
 static void campaignInit( WindowLayout *layout, void *userData )
 {
-	if( !s_stateLoaded )
+	if( !s_dataLoaded )
+		loadCampaignData();
+
+	if( !s_stateLoaded && s_dataError.isEmpty() )
 	{
 		loadState();
 		s_stateLoaded = TRUE;
@@ -949,6 +1456,7 @@ static void campaignInit( WindowLayout *layout, void *userData )
 
 	s_choosingFaction = !s_state.active;
 	s_selectedRegion = -1;
+	s_hoverRegion = -1;
 	refreshUI();
 
 	layout->hide( FALSE );
@@ -995,6 +1503,9 @@ static Bool buildCampaignLayout( WindowLayout *layout, AsciiString filename )
 	if( filename.compareNoCase( GLOBAL_CAMPAIGN_LAYOUT ) != 0 )
 		return FALSE;
 
+	if( !s_dataLoaded )
+		loadCampaignData();
+
 	const Int width = (Int)TheDisplay->getWidth();
 	const Int height = (Int)TheDisplay->getHeight();
 
@@ -1005,55 +1516,69 @@ static Bool buildCampaignLayout( WindowLayout *layout, AsciiString filename )
 	if( s_parent == nullptr )
 		return FALSE;
 	s_parent->winSetDrawFunc( drawCampaignBackground );
-	s_parent->winSetInputFunc( GameWinDefaultInput );
+	s_parent->winSetInputFunc( campaignInput );
 	s_parent->winSetWindowId( TheNameKeyGenerator->nameToKey( "GlobalCampaign.wnd:Parent" ) );
 
-	const Int margin = width / 40;
-	const Int panelWidth = width / 4;
-	const Int lineHeight = height / 30;
+	const Int margin = width / 60;
+	const Int panelWidth = width / 5;
+	const Int lineHeight = height / 36;
 
-	s_mapLeft = margin;
-	s_mapTop = lineHeight * 3;
-	s_mapWidth = width - panelWidth - margin * 3;
-	s_mapHeight = height - s_mapTop - lineHeight * 4;
-	s_regionButtonWidth = width / 8;
-	s_regionButtonHeight = lineHeight + lineHeight / 2;
+	s_areaLeft = margin;
+	s_areaTop = lineHeight * 4;
+	s_areaWidth = width - panelWidth - margin * 3;
+	s_areaHeight = height - s_areaTop - lineHeight * 3;
+
+	// fit the map into the area, keeping its aspect ratio
+	if( s_mapPixelWidth > 0 && s_mapPixelHeight > 0 )
+	{
+		const Real sx = (Real)s_areaWidth / (Real)s_mapPixelWidth;
+		const Real sy = (Real)s_areaHeight / (Real)s_mapPixelHeight;
+		s_mapScale = std::min( sx, sy );
+		s_mapX0 = s_areaLeft + (s_areaWidth - (Int)(s_mapPixelWidth * s_mapScale)) / 2;
+		s_mapY0 = s_areaTop + (s_areaHeight - (Int)(s_mapPixelHeight * s_mapScale)) / 2;
+	}
 
 	GameFont *titleFont = TheWindowManager->winFindFont( "Arial", 18, TRUE );
 	GameFont *textFont = TheWindowManager->winFindFont( "Arial", 12, FALSE );
+	s_markerFont = TheWindowManager->winFindFont( "Arial", 10, TRUE );
 
 	s_titleText = makeText( margin, lineHeight / 2, width - margin * 2, lineHeight, titleFont );
 	s_statusText = makeText( margin, lineHeight * 3 / 2, width - margin * 2, lineHeight, textFont );
+	s_hoverText = makeText( margin, lineHeight * 5 / 2, width - margin * 2, lineHeight, textFont );
+	s_hoverText->winSetEnabledTextColors( GameMakeColor( 255, 220, 120, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
 
 	const Int panelLeft = width - panelWidth - margin;
 	for( Int i = 0; i < LOG_LINES; ++i )
-		s_logText[i] = makeText( panelLeft, s_mapTop + i * lineHeight, panelWidth, lineHeight, textFont );
+		s_logText[i] = makeText( panelLeft, s_areaTop + i * lineHeight, panelWidth, lineHeight, textFont );
 
-	for( Int r = 0; r < REGION_COUNT; ++r )
+	s_armyStrings.assign( s_provinceCount + 1, (DisplayString *)nullptr );
+	s_armyStringCount.assign( s_provinceCount + 1, -1 );
+	for( Int id = 1; id <= s_provinceCount; ++id )
 	{
-		Int x, y;
-		regionCenter( r, &x, &y );
-		s_regionButton[r] = makeButton( x - s_regionButtonWidth / 2, y - s_regionButtonHeight / 2,
-			s_regionButtonWidth, s_regionButtonHeight, s_regions[r].name );
+		DisplayString *ds = TheDisplayStringManager->newDisplayString();
+		if( ds )
+			ds->setFont( s_markerFont );
+		s_armyStrings[id] = ds;
 	}
 
-	const Int buttonWidth = width / 7;
+	const Int buttonWidth = panelWidth / 2 - margin / 2;
 	const Int buttonHeight = lineHeight + lineHeight / 3;
-	const Int buttonY = height - lineHeight * 2 - buttonHeight / 2;
-	s_buttonEndTurn = makeButton( margin, buttonY, buttonWidth, buttonHeight, L"End turn" );
-	s_buttonBattle = makeButton( margin, buttonY, buttonWidth, buttonHeight, L"To battle!" );
-	s_buttonCancel = makeButton( margin * 2 + buttonWidth, buttonY, buttonWidth, buttonHeight, L"Cancel" );
-	s_buttonNew = makeButton( width - margin * 2 - buttonWidth * 2, buttonY, buttonWidth, buttonHeight, L"New campaign" );
-	s_buttonBack = makeButton( width - margin - buttonWidth, buttonY, buttonWidth, buttonHeight, L"Back" );
+	const Int buttonsTop = s_areaTop + (LOG_LINES + 1) * lineHeight;
+	s_buttonEndTurn = makeButton( panelLeft, buttonsTop, panelWidth, buttonHeight, L"End turn" );
+	s_buttonBattle = makeButton( panelLeft, buttonsTop, buttonWidth, buttonHeight, L"To battle!" );
+	s_buttonCancel = makeButton( panelLeft + panelWidth - buttonWidth, buttonsTop, buttonWidth, buttonHeight, L"Cancel" );
+	s_buttonNew = makeButton( panelLeft, height - lineHeight * 2 - buttonHeight, buttonWidth, buttonHeight, L"New campaign" );
+	s_buttonBack = makeButton( panelLeft + panelWidth - buttonWidth, height - lineHeight * 2 - buttonHeight, buttonWidth, buttonHeight, L"Back" );
 
+	const Int factionButtonWidth = width / 6;
 	for( Int f = 0; f < FACTION_COUNT; ++f )
 	{
 		UnicodeString text;
 		text.format( L"Play as %ls", s_factionName[f] );
-		s_buttonFaction[f] = makeButton( width / 2 - buttonWidth / 2, height / 3 + f * buttonHeight * 2,
-			buttonWidth, buttonHeight, text.str() );
-		GadgetButtonSetEnabledColor( s_buttonFaction[f], factionColor( f, FALSE ) );
-		GadgetButtonSetHiliteColor( s_buttonFaction[f], factionColor( f, TRUE ) );
+		s_buttonFaction[f] = makeButton( width / 2 - factionButtonWidth / 2, height / 3 + f * buttonHeight * 2,
+			factionButtonWidth, buttonHeight, text.str() );
+		GadgetButtonSetEnabledColor( s_buttonFaction[f], factionColor( f, 0 ) );
+		GadgetButtonSetHiliteColor( s_buttonFaction[f], factionColor( f, 50 ) );
 	}
 
 	layout->addWindow( s_parent );
