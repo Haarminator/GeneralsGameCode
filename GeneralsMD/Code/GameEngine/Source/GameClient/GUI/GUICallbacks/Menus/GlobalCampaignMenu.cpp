@@ -34,6 +34,7 @@
 //    Data\GlobalCampaign\Provinces.ini       - names, positions and land neighbours
 //    Data\GlobalCampaign\ProvinceMap.bin     - one byte per map pixel: province id under it
 //    Data\GlobalCampaign\StartConditions.ini - owners, armies, sea links and battle settings
+//    Data\GlobalCampaign\ProvinceStats.ini     - population, resources and industry (optional, display only)
 //    Data\INI\MappedImages\HandCreated\GlobalCampaignProvinces.ini + Art\Textures\gcprovinces.tga
 //                                            - one sprite per province, tinted by owner
 //
@@ -98,6 +99,7 @@ static const char *const SAVE_FILE_NAME = "GlobalCampaign.ini";
 static const char *const PROVINCES_FILE = "Data\\GlobalCampaign\\Provinces.ini";
 static const char *const PROVINCE_MAP_FILE = "Data\\GlobalCampaign\\ProvinceMap.bin";
 static const char *const START_FILE = "Data\\GlobalCampaign\\StartConditions.ini";
+static const char *const STATS_FILE = "Data\\GlobalCampaign\\ProvinceStats.ini";
 static const Int SAVE_VERSION = 2;
 
 // ------------------------------------------------------------------------------------------------
@@ -111,6 +113,9 @@ struct ProvinceDef
 	Int left, top;				///< sprite position, map pixels
 	std::vector<Int> neighbors;
 	const Image *image;
+	Int population;			///< people, from ProvinceStats.ini
+	Int resources;			///< 1-10
+	Int industry;			///< 1-10
 };
 
 /// Index = province id. Entry 0 is unused.
@@ -121,6 +126,7 @@ static Int s_mapPixelHeight = 0;
 static std::vector<UnsignedByte> s_provinceMap;
 static std::vector< std::pair<Int, Int> > s_links;	///< sea crossings from StartConditions.ini
 static Bool s_dataLoaded = FALSE;
+static Bool s_haveStats = FALSE;	///< ProvinceStats.ini was found
 static UnicodeString s_dataError;
 
 struct StartConfig
@@ -188,6 +194,8 @@ static GameWindow *s_titleText = nullptr;
 static GameWindow *s_statusText = nullptr;
 static GameWindow *s_hoverText = nullptr;
 static GameWindow *s_logText[LOG_LINES];
+enum { STAT_LINES = 5 };
+static GameWindow *s_statText[STAT_LINES];	///< the player's totals on the right panel
 static GameWindow *s_buttonEndTurn = nullptr;
 static GameWindow *s_buttonBattle = nullptr;
 static GameWindow *s_buttonCancel = nullptr;
@@ -380,6 +388,7 @@ static Bool loadProvinces()
 
 		ProvinceDef &def = s_provinces[id];
 		def.name = utf8ToUnicode( fields[1] );
+		def.population = def.resources = def.industry = 0;
 		def.centerX = def.centerY = def.left = def.top = 0;
 		sscanf( fields[2], "%d %d", &def.centerX, &def.centerY );
 		sscanf( fields[3], "%d %d", &def.left, &def.top );
@@ -494,6 +503,38 @@ static void loadStartConditions()
 		s_config.battleFPS = 15;
 	if( s_config.battleFPS > 1000 )
 		s_config.battleFPS = 1000;
+}
+
+/// Reads ProvinceStats.ini: "Province = ID Population Resources Industry". Optional, display only.
+/// Read every time the campaign screen opens, so it can be edited while the game runs.
+static void loadProvinceStats()
+{
+	for( Int id = 1; id <= s_provinceCount; ++id )
+	{
+		s_provinces[id].population = 0;
+		s_provinces[id].resources = 0;
+		s_provinces[id].industry = 0;
+	}
+
+	std::vector<AsciiString> lines;
+	s_haveStats = readLines( STATS_FILE, lines );
+	if( !s_haveStats )
+		return;
+
+	for( size_t i = 0; i < lines.size(); ++i )
+	{
+		AsciiString key, value;
+		if( !splitKeyValue( lines[i], key, value ) || key.compareNoCase( "Province" ) != 0 )
+			continue;
+		Int id = 0, population = 0, resources = 0, industry = 0;
+		if( sscanf( value.str(), "%d %d %d %d", &id, &population, &resources, &industry ) < 4 )
+			continue;
+		if( !isValidProvince( id ) )
+			continue;
+		s_provinces[id].population = std::max( population, 0 );
+		s_provinces[id].resources = std::max( resources, 0 );
+		s_provinces[id].industry = std::max( industry, 0 );
+	}
 }
 
 static void loadCampaignData()
@@ -614,6 +655,46 @@ static const WideChar *provinceName( Int region )
 static const WideChar *ownerName( Int faction )
 {
 	return (faction >= 0 && faction < FACTION_COUNT) ? s_factionName[faction] : L"nobody";
+}
+
+/// 56000 -> "56k", 1234567 -> "1.2M"
+static UnicodeString formatPopulation( Real people )
+{
+	UnicodeString text;
+	if( people >= 1000000.0f )
+		text.format( L"%.1fM", people / 1000000.0f );
+	else if( people >= 1000.0f )
+		text.format( L"%dk", (Int)(people / 1000.0f + 0.5f) );
+	else
+		text.format( L"%d", (Int)people );
+	return text;
+}
+
+struct FactionTotals
+{
+	Int provinces;
+	Real population;
+	Int resources;
+	Int industry;
+};
+
+static FactionTotals getFactionTotals( Int faction )
+{
+	FactionTotals totals;
+	totals.provinces = 0;
+	totals.population = 0.0f;
+	totals.resources = 0;
+	totals.industry = 0;
+	for( Int id = 1; id <= s_provinceCount; ++id )
+	{
+		if( s_state.owner[id] != faction )
+			continue;
+		++totals.provinces;
+		totals.population += (Real)s_provinces[id].population;
+		totals.resources += s_provinces[id].resources;
+		totals.industry += s_provinces[id].industry;
+	}
+	return totals;
 }
 
 static void addLog( const UnicodeString &line )
@@ -1118,6 +1199,14 @@ static void updateHoverText()
 			text.format( L"%ls  -  not in play yet", provinceName( s_hoverRegion ) );
 		else
 			text.format( L"%ls  -  %ls  -  armies: %d", provinceName( s_hoverRegion ), s_factionName[owner], countArmiesIn( s_hoverRegion ) );
+		if( s_haveStats )
+		{
+			const ProvinceDef &def = s_provinces[s_hoverRegion];
+			UnicodeString stats;
+			stats.format( L"  -  Population %ls  -  Resources %d  -  Industry %d",
+				formatPopulation( (Real)def.population ).str(), def.resources, def.industry );
+			text.concat( stats );
+		}
 	}
 	GadgetStaticTextSetText( s_hoverText, text );
 }
@@ -1173,6 +1262,27 @@ static void refreshUI()
 		GameWindow *text = s_logText[i];
 		text->winHide( !showMap );
 		GadgetStaticTextSetText( text, i < (Int)s_log.size() ? s_log[i] : UnicodeString::TheEmptyString );
+	}
+
+	UnicodeString statLines[STAT_LINES];
+	if( showMap )
+	{
+		const FactionTotals totals = getFactionTotals( player );
+		statLines[0].format( L"YOUR EMPIRE (%ls)", s_factionName[player] );
+		statLines[1].format( L"Provinces: %d / %d", totals.provinces, countPlayableRegions() );
+		if( s_haveStats )
+		{
+			statLines[2].format( L"Population: %ls", formatPopulation( totals.population ).str() );
+			statLines[3].format( L"Resources: %d", totals.resources );
+			statLines[4].format( L"Industry: %d", totals.industry );
+		}
+		else
+			statLines[2] = UnicodeString( L"(no ProvinceStats.ini)" );
+	}
+	for( Int s = 0; s < STAT_LINES; ++s )
+	{
+		s_statText[s]->winHide( !showMap );
+		GadgetStaticTextSetText( s_statText[s], statLines[s] );
 	}
 
 	const Bool canAct = showMap && !s_state.gameOver;
@@ -1438,6 +1548,8 @@ static void campaignInit( WindowLayout *layout, void *userData )
 {
 	if( !s_dataLoaded )
 		loadCampaignData();
+	if( s_dataError.isEmpty() )
+		loadProvinceStats();
 
 	if( !s_stateLoaded && s_dataError.isEmpty() )
 	{
@@ -1567,6 +1679,14 @@ static Bool buildCampaignLayout( WindowLayout *layout, AsciiString filename )
 	s_buttonEndTurn = makeButton( panelLeft, buttonsTop, panelWidth, buttonHeight, L"End turn" );
 	s_buttonBattle = makeButton( panelLeft, buttonsTop, buttonWidth, buttonHeight, L"To battle!" );
 	s_buttonCancel = makeButton( panelLeft + panelWidth - buttonWidth, buttonsTop, buttonWidth, buttonHeight, L"Cancel" );
+	const Int statsTop = buttonsTop + buttonHeight + lineHeight;
+	for( Int s = 0; s < STAT_LINES; ++s )
+	{
+		s_statText[s] = makeText( panelLeft, statsTop + s * lineHeight, panelWidth, lineHeight, s == 0 ? s_markerFont : textFont );
+		if( s == 0 )
+			s_statText[s]->winSetEnabledTextColors( GameMakeColor( 255, 220, 120, 255 ), GameMakeColor( 0, 0, 0, 255 ) );
+	}
+
 	s_buttonNew = makeButton( panelLeft, height - lineHeight * 2 - buttonHeight, buttonWidth, buttonHeight, L"New campaign" );
 	s_buttonBack = makeButton( panelLeft + panelWidth - buttonWidth, height - lineHeight * 2 - buttonHeight, buttonWidth, buttonHeight, L"Back" );
 
